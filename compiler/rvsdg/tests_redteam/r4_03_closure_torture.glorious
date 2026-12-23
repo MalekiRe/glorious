@@ -1,0 +1,62 @@
+// Round 4 - r4_03: Closure torture
+// Closure capturing &mut local, nested closures, generic higher-order fn,
+// closure in loop capturing loop var by value vs ref, closure stored in a struct field and invoked.
+use std::vec::{Vec};
+
+struct Handler {
+    pub bias: i64,
+    pub apply: fn(i64) -> i64,
+}
+
+fn invoke_gen<A, B, F: Fn<(A,), Output = B>>(x: A, f: F) -> B {
+    f(x)
+}
+
+fn compose_int(f: fn(i64) -> i64, g: fn(i64) -> i64) -> fn(i64) -> i64 {
+    fn(x: i64) -> i64 { f(g(x)) }
+}
+
+fn main() -> () / Console {
+    // 1. Closure capturing &mut local (via mut var) + nested closure
+    let mut total = 0i64;
+    let add_to = fn(n: i64) -> i64 {
+        let inner = fn(k: i64) -> i64 {
+            total = total + k;
+            total
+        };
+        inner(n * 2)
+    };
+    let a1: i64 = add_to(5);   // total=10
+    let a2: i64 = add_to(7);   // total=24
+    println(String::from("mut_cap=") + a1.to_string().as_str() + "," + a2.to_string().as_str() + "," + total.to_string().as_str());
+
+    // 2. Generic HOF + closure composition
+    let step = compose_int(fn(x: i64) -> i64 { x + 1 }, fn(x: i64) -> i64 { x * 3 });
+    let h1: i64 = invoke_gen(10i64, step); // 31
+    let h2: i64 = invoke_gen(5i64, fn(x: i64) -> i64 { x * x }); // 25
+    println(String::from("gen_hof=") + h1.to_string().as_str() + "," + h2.to_string().as_str());
+
+    // 3. Closures inside loop: capturing loop var by value (distinct per iter) vs shared mut counter
+    let mut shared = 0i64;
+    let mut val_clos: Vec<fn() -> i64> = Vec::new();
+    for(0..5) { i =>
+        let snap = (i as i64) * 10;
+        val_clos.push(fn() -> i64 { snap });
+        let bump = fn() -> i64 { shared = shared + (i as i64); shared };
+        let _: i64 = bump(); ()
+    };
+    let mut snap_sum = 0i64;
+    for(0..val_clos.len()) { i =>
+        let c = val_clos[i];
+        let v: i64 = c();
+        snap_sum = snap_sum + v
+    };
+    // Expected: snap_sum = 0+10+20+30+40 = 100; shared = 0+1+2+3+4 = 10
+    println(String::from("loop_clo=") + snap_sum.to_string().as_str() + "," + shared.to_string().as_str());
+
+    // 4. Closure stored in struct field and invoked
+    let h = Handler { bias: 100, apply: fn(x: i64) -> i64 { x * 4 } };
+    let f = h.apply;
+    let fv: i64 = f(7);
+    println(String::from("struct_clo=") + (h.bias + fv).to_string().as_str())
+}

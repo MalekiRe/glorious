@@ -1,0 +1,80 @@
+// Red-team test: *dst = val across String, Vec, UserStruct, self-overwrite, tuple, Option<Struct>, multi-field enum, Vec<Option<i64>>, [u8; 4], scalars
+use std::vec::{Vec};
+
+struct Inner { pub a: u8, pub b: i32, pub c: u16 }
+struct Outer { pub name: String, pub inn: Inner, pub opt: Option<Inner> }
+enum Multi {
+    Empty,
+    One(i64),
+    Two(i64, String)
+}
+
+fn set_str(dst: &mut String, v: String) { *dst = v }
+fn set_vec(dst: &mut Vec<i64>, v: Vec<i64>) { *dst = v }
+fn set_inner(dst: &mut Inner, v: Inner) { *dst = v }
+fn set_outer(dst: &mut Outer, v: Outer) { *dst = v }
+fn set_tup(dst: &mut (i64, i64), v: (i64, i64)) { *dst = v }
+fn set_opt(dst: &mut Option<Inner>, v: Option<Inner>) { *dst = v }
+fn set_multi(dst: &mut Multi, v: Multi) { *dst = v }
+fn set_arr(dst: &mut [u8; 4], v: [u8; 4]) { *dst = v }
+fn set_u8(dst: &mut u8, v: u8) { *dst = v }
+fn set_u16(dst: &mut u16, v: u16) { *dst = v }
+fn set_i32(dst: &mut i32, v: i32) { *dst = v }
+fn set_f32(dst: &mut f32, v: f32) { *dst = v }
+
+fn main() -> () / Console {
+    let mut s = String::from("hello");
+    set_str(&mut s, String::from("world!"));
+    println(String::from("str=") + s.as_str());
+
+    let mut v: Vec<i64> = Vec::from_array([1, 2]);
+    set_vec(&mut v, Vec::from_array([10, 20, 30]));
+    println(String::from("vec=") + (v.len() as i64).to_string().as_str() + "," + v[0].to_string().as_str() + "," + v[2].to_string().as_str());
+
+    let mut inn = Inner { a: 1u8, b: 2i32, c: 3u16 };
+    set_inner(&mut inn, Inner { a: 7u8, b: -50i32, c: 500u16 });
+    println(String::from("inn=") + (inn.a as i64).to_string().as_str() + "," + (inn.b as i64).to_string().as_str() + "," + (inn.c as i64).to_string().as_str());
+
+    let mut o = Outer { name: String::from("o1"), inn: inn, opt: None };
+    set_outer(&mut o, Outer { name: String::from("o2"), inn: Inner { a: 9u8, b: 99i32, c: 999u16 }, opt: Some(Inner { a: 4u8, b: 5i32, c: 6u16 }) });
+    println(String::from("outer=") + o.name.as_str() + "," + (o.inn.a as i64).to_string().as_str() + "," + (o.inn.b as i64).to_string().as_str() + "," + (o.inn.c as i64).to_string().as_str());
+
+    set_opt(&mut o.opt, Some(Inner { a: 11u8, b: 22i32, c: 33u16 }));
+    match(&o.opt) {
+        Some(x) => println(String::from("opt_field=") + (x.a as i64).to_string().as_str() + "," + (x.b as i64).to_string().as_str() + "," + (x.c as i64).to_string().as_str()),
+        None => println("opt_field=none")
+    };
+    set_opt(&mut o.opt, None);
+    println(String::from("opt_field_is_some=") + (if(o.opt.is_some()) { "true" } else { "false" }));
+
+    let mut tp = (1i64, 2i64);
+    set_tup(&mut tp, (88i64, 99i64));
+    println(String::from("tup=") + tp.0.to_string().as_str() + "," + tp.1.to_string().as_str());
+
+    let mut em = Multi::Empty;
+    set_multi(&mut em, Multi::Two(42, String::from("abc")));
+    match(&em) {
+        Multi::Two(n, t) => println(String::from("multi=") + n.to_string().as_str() + "," + t.as_str()),
+        _ => println("multi=wrong")
+    };
+
+    let mut arr: [u8; 4] = [1u8, 2u8, 3u8, 4u8];
+    set_arr(&mut arr, [9u8, 8u8, 7u8, 6u8]);
+    println(String::from("arr=") + (arr[0] as i64).to_string().as_str() + "," + (arr[1] as i64).to_string().as_str() + "," + (arr[2] as i64).to_string().as_str() + "," + (arr[3] as i64).to_string().as_str());
+
+    let mut x8 = 0u8; set_u8(&mut x8, 250u8);
+    let mut x16 = 0u16; set_u16(&mut x16, 60000u16);
+    let mut x32 = 0i32; set_i32(&mut x32, -123456i32);
+    let mut xf = 0.0f32; set_f32(&mut xf, 3.5f32);
+    println(String::from("scalars=") + (x8 as i64).to_string().as_str() + "," + (x16 as i64).to_string().as_str() + "," + (x32 as i64).to_string().as_str() + "," + (xf as i64).to_string().as_str());
+
+    let mut vo: Vec<Option<i64>> = Vec::new();
+    vo.push(None);
+    vo.push(Some(5));
+    let r = &mut vo[0];
+    *r = Some(777);
+    match(&vo[0]) {
+        Some(k) => println(String::from("vec_opt_mut=") + k.to_string().as_str()),
+        None => println("vec_opt_mut=none")
+    }
+}

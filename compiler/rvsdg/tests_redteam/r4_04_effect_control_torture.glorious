@@ -1,0 +1,105 @@
+// Round 4 - r4_04: Effect + control-flow torture
+// Aborting handler (never calling k), handler returning struct/enum, nested handlers for different effects
+// + forwarding same effect, early return + break + defer ordering inside handle.
+use std::vec::{Vec};
+
+effect Abort { [0, 1] fail(code: i64) -> ! }
+effect Read { [1, 1] get() -> i64 }
+effect Transform { [1, 1] xform(v: i64) -> i64 }
+
+struct ResBox { pub ok: Bool, pub code: i64 }
+
+fn abort_with_defer(log: &mut Vec<i64>) -> ResBox {
+    handle ({
+        defer { log.push(10) };
+        {
+            defer { log.push(20) };
+            log.push(1);
+            fail(77);
+            log.push(999) // unreachable
+        };
+        ResBox { ok: true, code: 0 }
+    }) {
+        r => r,
+        fail(c, _k) => ResBox { ok: false, code: c }
+    }
+}
+
+fn break_and_defer_in_handle(log: &mut Vec<i64>) -> i64 {
+    handle ({
+        let mut sum = 0i64;
+        let mut i = 0i64;
+        while({ i < 5 }) {
+            defer { log.push(100 + i) };
+            let g = get();
+            sum = sum + g + i;
+            if(i == 2) { break(()) };
+            i = i + 1
+        };
+        sum
+    }) {
+        r => r,
+        get(k) => k(10)
+    }
+}
+
+fn early_ret_inside_handle(log: &mut Vec<i64>) -> i64 {
+    handle ({
+        defer { log.push(55) };
+        let v = get();
+        if(v > 0) { return(v * 3, @early_ret_inside_handle) };
+        0
+    }) {
+        r => r,
+        get(k) => k(7)
+    }
+}
+
+fn main() -> () / Console {
+    // 1. Aborting handler returning struct + LIFO defer unwinding on abort
+    let mut log1: Vec<i64> = Vec::new();
+    let rb = abort_with_defer(&mut log1);
+    let mut s1 = String::new();
+    for(0..log1.len()) { i => if(i > 0) { s1.push_str(",") }; s1.push_str(log1[i].to_string().as_str()) };
+    // Expected: ok=false code=77 log1=1,20,10
+    println(String::from("abort=") + (if(rb.ok) { "T" } else { "F" }) + "," + rb.code.to_string().as_str() + " log=" + s1.as_str());
+
+    // 2. Nested distinct handlers + forwarding same effect inner -> outer
+    let nested = handle ({
+        handle ({
+            handle ({
+                xform(get())
+            }) {
+                r => r,
+                xform(v, k) => k(xform(v + 5))
+            }
+        }) {
+            r => r,
+            get(k) => k(10)
+        }
+    }) {
+        r => r,
+        xform(v, k) => k(v * 2)
+    };
+    // Expected: get()=10 -> inner xform(15) -> outer xform(15)=30
+    println(String::from("fwd_nested=") + nested.to_string().as_str());
+
+    // 3. break + defer inside handle
+    let mut log2: Vec<i64> = Vec::new();
+    let bsum = break_and_defer_in_handle(&mut log2);
+    // sum = (10+0)+(10+1)+(10+2) = 33
+    println(String::from("brk_handle=") + bsum.to_string().as_str() + " nlog=" + (log2.len() as i64).to_string().as_str());
+
+    // 4. Early return from handle + verify outer handler isn't hijacked
+    let mut log3: Vec<i64> = Vec::new();
+    let er = handle ({
+        let a = early_ret_inside_handle(&mut log3);
+        let b = get(); // MUST hit outer handler (1000), NOT dead inner (7)!
+        a + b
+    }) {
+        r => r,
+        get(k) => k(1000)
+    };
+    // Expected: 21 + 1000 = 1021, log3=[55]
+    println(String::from("early_ret=") + er.to_string().as_str() + " log3=" + (if(log3.len() > 0) { log3[0] } else { -1 }).to_string().as_str())
+}

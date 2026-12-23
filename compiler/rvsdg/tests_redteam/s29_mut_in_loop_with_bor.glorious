@@ -1,0 +1,11 @@
+// Soundness test s29: Mutating a local inside a while loop while an immutable borrow is held across the loop (MUST FAIL E0303!)
+fn main() -> () / Console {
+    let mut x = 10i64;
+    let r = &x;
+    let mut i = 0;
+    while({ i < 3 }) {
+        x = x + 1;
+        i = i + 1
+    };
+    println((*r).to_string())
+}

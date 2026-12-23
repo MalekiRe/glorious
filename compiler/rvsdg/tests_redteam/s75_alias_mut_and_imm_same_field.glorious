@@ -1,0 +1,14 @@
+// Soundness s75: simultaneous `&mut p.a` and `&p.a` aliasing passed to a function call
+// MUST FAIL `rvsdg_cc check` with E0303.
+
+struct Pair { pub a: i64, pub b: i64 }
+
+fn takes(x: &mut i64, y: &i64) {
+    *x = *y + 1;
+}
+
+fn main() / Console {
+    let mut p = Pair { a: 10, b: 20 };
+    takes(&mut p.a, &p.a);
+    println(p.a.to_string());
+}

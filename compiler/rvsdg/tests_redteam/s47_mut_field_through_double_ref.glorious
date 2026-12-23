@@ -1,0 +1,18 @@
+// Soundness s47: mutating a struct field through `&&mut S` (shared outer ref to mutable inner ref)
+// MUST FAIL `rvsdg_cc check` with E0303.
+
+struct Pair {
+    pub x: i64,
+    pub y: i64,
+}
+
+fn bad_field_mut(r: &(&mut Pair)) {
+    (*r).x = 99;
+}
+
+fn main() / Console {
+    let mut p = Pair { x: 1, y: 2 };
+    let mp: &mut Pair = &mut p;
+    bad_field_mut(&mp);
+    println(p.x.to_string());
+}

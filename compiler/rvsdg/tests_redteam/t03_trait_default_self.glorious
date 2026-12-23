@@ -1,0 +1,65 @@
+// Red-team test: Trait default methods referencing Self, associated types, closures returning generics
+trait Counter {
+    fn val(&Self) -> i64
+    fn make(n: i64) -> Self
+    fn doubled(&Self) -> Self {
+        Self::make(self.val() * 2)
+    }
+    fn plus_one(&Self) -> i64 {
+        self.val() + 1
+    }
+}
+
+struct Boxed { pub n: i64 }
+impl Counter for Boxed {
+    fn val(self: &Boxed) -> i64 { self.n }
+    fn make(n: i64) -> Boxed { Boxed { n: n } }
+}
+
+trait Inner {
+    type Val;
+    fn get_val(&Self) -> Self::Val
+}
+
+trait Outer {
+    type Mid;
+    fn get_mid(&Self) -> Self::Mid
+}
+
+struct Leaf { pub v: [u8; 4] }
+impl Inner for Leaf {
+    type Val = [u8; 4];
+    fn get_val(self: &Leaf) -> [u8; 4] { self.v }
+}
+
+struct Node { pub leaf: Leaf }
+impl Outer for Node {
+    type Mid = Leaf;
+    fn get_mid(self: &Node) -> Leaf { self.leaf }
+}
+
+fn read_inner<T: Inner>(x: &T) -> T::Val {
+    let tmp: T::Val = x.get_val();
+    tmp
+}
+
+fn apply_gen<A, B, F: Fn<(A,), Output = B>>(x: A, f: F) -> B {
+    f(x)
+}
+
+fn main() -> () / Console {
+    let b = Boxed { n: 21 };
+    println(String::from("plus_one=") + b.plus_one().to_string().as_str());
+    let d = b.doubled();
+    println(String::from("doubled=") + d.val().to_string().as_str());
+
+    let lf = Leaf { v: [10u8, 20u8, 30u8, 40u8] };
+    let arr = read_inner(&lf);
+    println(String::from("assoc_arr=") + (arr[0] as i64).to_string().as_str() + "," + (arr[1] as i64).to_string().as_str() + "," + (arr[2] as i64).to_string().as_str() + "," + (arr[3] as i64).to_string().as_str());
+
+    let res = apply_gen(7i64, fn(x: i64) -> Option<i64> { Some(x * 3) });
+    match(res) {
+        Some(v) => println(String::from("clo_gen=") + v.to_string().as_str()),
+        None => println("clo_gen=none")
+    }
+}

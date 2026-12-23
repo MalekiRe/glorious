@@ -1,0 +1,19 @@
+// Round 2 - Isolated test: Same tail-resumptive effect handled twice with inner handler forwarding to outer!
+// Expected: 21 (inner calls outer fwd(10*2) = 20+1 = 21, then resumes k(21))
+// Suspected bug: rt_src.glorious:143 rv_perform does NOT pop inner frame before invoking hfn -> INFINITE RECURSION / SIGSEGV!
+effect Fwd { [1, 1] fwd(x: i64) -> i64 }
+
+fn main() -> () / Console {
+    let r = handle ({
+        handle ({
+            fwd(10)
+        }) {
+            r => r,
+            fwd(x, k) => k(fwd(x * 2))
+        }
+    }) {
+        r => r,
+        fwd(x, k) => k(x + 1)
+    };
+    println(String::from("fwd_tail=") + r.to_string().as_str())
+}

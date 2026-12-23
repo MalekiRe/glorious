@@ -1,0 +1,9 @@
+// Soundness test s03: Escaping &local through `if/else`, `match`, `handle` (MUST FAIL E0304!)
+fn escape_if(b: Bool) -> &i64 {
+    let x = 42i64;
+    if(b) { &x } else { &x }
+}
+fn main() -> () / Console {
+    let r = escape_if(true);
+    println((*r).to_string())
+}

@@ -1,0 +1,10 @@
+// Soundness s59: simultaneous `&mut` borrows stored into a tuple `(&mut x, &mut x)`
+// MUST FAIL `rvsdg_cc check` with E0303.
+
+fn main() / Console {
+    let mut x = 10i64;
+    let pair = (&mut x, &mut x);
+    *pair.0 = 20;
+    *pair.1 = 30;
+    println(x.to_string());
+}

@@ -1,0 +1,560 @@
+// M5+Wave 4B: Unified RVSDG Glorious Compiler CLI Driver (`pub enum Target` + `for_variants_of` + `defer`).
+// Pure RVSDG single-IR pipeline: front -> check+lower -> ir_opt -> emit_native / emit_targets.
+
+pub mod rt_src;
+pub mod interner;
+pub mod front;
+pub mod ir_opt;
+pub mod types;
+pub mod check;
+pub mod emit_native;
+pub mod emit_targets;
+
+use std::vec::{Vec};
+use std::env::{args, var};
+use std::host::{run_host};
+use std::fs::{read_file, write_file, remove_file, create_dir_all, FileRead, FileWrite, FileChange};
+use std::process::{Command};
+use std::intrinsics::{u64_of};
+use std::comptime::{for_variants_of};
+use std::source::{SourceId, SourceMap, SourceSpan};
+use std::diagnostic::{Diagnostic, DiagnosticCode, Severity, render_ariadne};
+use front::{load_program, LoadedMod, Ast, Sp, ItemKind};
+use check::{check_and_lower};
+use ir_opt::{RModule, optimize_module, eval_fn, dump_ir_text, fnv_step, quote_bytes, RN_NONE,
+    VT_UNIT};
+use emit_native::{emit_llvm_bc, emit_x86_elf, emit_x86_obj};
+use emit_targets::{emit_c99, emit_wasm, emit_ptx, emit_wgsl, emit_spirv};
+
+extern "C" { fn exit(code: i32); }
+
+pub enum Target {
+    Check, Run, Native, Bc, X86, X86Obj, C, Ssa, Core, Wasm, Ptx, Wgsl, Spirv, Metadata
+}
+impl Use<[0, *]> for Target {}
+
+struct CliOpts {
+    pub target: Target, pub file: String, pub out_path: String, pub cache_dir: String,
+    pub sm_arch: String, pub opt_lvl: i64, pub emit_dbg: Bool, pub rt_lib: String,
+    pub lib_dir: String, pub link_args: Vec<String>, pub show_stats: Bool, pub has_out: Bool,
+    pub json_out: Bool, pub is_lib: Bool
+}
+struct DiagCtx { pub sm: SourceMap, pub sids: Vec<Option<SourceId>>, pub json: Bool }
+
+fn env_s(k: &str) -> String / {std::host::ProcessEnvironment} { var(k) else { _ => String::new() } }
+fn usage_text() -> String {
+    let (mut out, mut first) = (String::from("usage: rvsdg_cc "), true);
+    for_variants_of<Target>() {
+        nm, _, _ =>
+            if(not(first)) { out.push_str("|") }; first = false;
+            if(nm == "X86Obj") { out.push_str("x86-obj") }
+            else { for(0..nm.len()) { k => out.push((nm.as_bytes()[k] | 32u8) as char) } }
+    };
+    out + " FILE.glorious [-o OUT] [--library DIR] [-O0..-O3] [-g] [--stats]"
+}
+fn parse_cli(av: &Vec<String>) -> CliOpts / {std::host::ProcessEnvironment} {
+    let mut o = CliOpts {
+        target: Target::Check, file: String::new(), out_path: String::from("a.out"),
+        cache_dir: String::new(), sm_arch: String::from("sm_86"), opt_lvl: 2i64, emit_dbg: false,
+        rt_lib: env_s("GLORIOUS_RT"), lib_dir: env_s("GLORIOUS_LIBRARY"), link_args: Vec::new(),
+        show_stats: false, has_out: false, json_out: false, is_lib: false
+    };
+    let mut i = 2usize;
+    while({ i < av.len() }) {
+        let (a, mut step) = (av[i].as_str(), 1usize);
+        if(i + 1 < av.len()) {
+            let (v, vs) = (av[i + 1].clone(), av[i + 1].as_str()); step = 2;
+            match(a) {
+                "-o" => o.out_path = v; o.has_out = true, "--library" => o.lib_dir = v,
+                "--rt" => o.rt_lib = v, "--cache-dir" => o.cache_dir = v,
+                "--link-arg" => o.link_args.push(v), "--sm" => o.sm_arch = v,
+                "-l" | "-L" => o.link_args.push(String::from(a) + vs),
+                "--cpu" => o.link_args.push(String::from("-march=") + vs),
+                "--target" => o.link_args.push(String::from("-target")); o.link_args.push(v),
+                "--lto" if vs != "off" and { vs != "false" } =>
+                    let f = if(vs == "thin") { "-flto=thin" } else { "-flto" };
+                    o.link_args.push(String::from(f)),
+                "--lto" | "--backend" | "--opt" => (), _ => step = 1
+            }
+        };
+        if(step == 1) {
+            match(a) {
+                "-O0" => o.opt_lvl = 0, "-O1" => o.opt_lvl = 1, "-O2" | "-O3" => o.opt_lvl = 2,
+                "-g" => o.emit_dbg = true, "--stats" => o.show_stats = true,
+                "--json" => o.json_out = true, "--lib" => o.is_lib = true,
+                "--shared" => o.link_args.push(String::from("-shared")),
+                _ if a.starts_with("-l") or { a.starts_with("-L") } =>
+                    o.link_args.push(av[i].clone()),
+                _ if not(a.starts_with("-")) =>
+                    if(o.file.len() == 0) { o.file = av[i].clone() }
+                    else { o.out_path = av[i].clone(); o.has_out = true },
+                _ => ()
+            }
+        };
+        i = i + step
+    };
+    let cmd = av[1].as_str();
+    let is_bc = cmd == "ir" or { cmd == "build" and { o.out_path.as_str().ends_with(".gbc") } };
+    let eff = if(is_bc) { "bc" } else if(cmd == "build") { "native" } else { cmd };
+    o.target = match(eff) {
+        "run" => Target::Run, "native" => Target::Native, "bc" => Target::Bc, "x86" => Target::X86,
+        "x86-obj" => Target::X86Obj, "c" => Target::C, "ssa" => Target::Ssa, "core" => Target::Core,
+        "wasm" => Target::Wasm, "ptx" => Target::Ptx, "wgsl" => Target::Wgsl,
+        "spirv" => Target::Spirv, "metadata" => Target::Metadata, _ => Target::Check
+    };
+    o
+}
+fn write_out(path: &String, bytes: Vec<u8>, desc: &str) / {FileWrite, Console} {
+    let n = bytes.len(); let _ = write_file(path.clone(), bytes);
+    println("wrote " + desc + " " + path.as_str() + " (" + (n as i64).to_string().as_str() + "B)")
+}
+fn write_text(has_out: Bool, path: &String, text: String, desc: &str) / {FileWrite, Console} {
+    if(has_out) { write_out(path, text.into_bytes(), desc) }
+    else { let _ = write_stdout(text.into_bytes()); () }
+}
+fn json_kv(out: &mut String, pfx: &str, v: &str) {
+    out.push_str(pfx); out.push_str("\""); let bs = v.as_bytes();
+    for(0..bs.len()) {
+        k => out.push_str(match(bs[k] as i64) {
+            34 => "\\\"", 92 => "\\\\", 10 => "\\n", 13 => "\\r", 9 => "\\t",
+            _ => v.slice(k, k + 1)
+        })
+    };
+    out.push_str("\"")
+}
+fn json_kvs(out: &mut String, ps: &[(&str, &str)]) {
+    for(0..ps.len()) { i => json_kv(out, ps[i].0, ps[i].1) }
+}
+fn json_lc(out: &mut String, ln: i64, col: i64) {
+    let s = String::from(",\"line\":") + ln.to_string().as_str() + ",\"col\":"
+        + col.to_string().as_str();
+    out.push_str(s.as_str())
+}
+fn unquote_s(s: &str) -> &str {
+    let (t, bs) = (s.trim(), s.trim().as_bytes());
+    if(bs.len() >= 2 and { bs[0] == 34u8 } and { bs[bs.len() - 1] == 34u8 }) {
+        t.slice(1, bs.len() - 1)
+    } else { t }
+}
+fn find_top_b(bs: &[u8], mut k: usize, tgt: u8) -> usize {
+    let (mut dep, mut iq) = (0i64, false);
+    while({ k < bs.len() }) {
+        let b = bs[k];
+        if(iq) { if(b == 34u8 and { k == 0 or { bs[k - 1] != 92u8 } }) { iq = false } }
+        else if(b == 34u8) { iq = true }
+        else if(b == 40u8 or { b == 91u8 } or { b == 123u8 }) { dep = dep + 1 }
+        else if(b == 41u8 or { b == 93u8 } or { b == 125u8 }) { dep = dep - 1 }
+        else if(dep == 0 and { b == tgt }) {
+            let p = if(k > 0) { bs[k - 1] } else { 0u8 };
+            let nx = if(k + 1 < bs.len()) { bs[k + 1] } else { 0u8 };
+            let ok = nx != 61u8 and { nx != 62u8 } and { p != 61u8 } and { p != 33u8 }
+                and { p != 60u8 } and { p != 62u8 };
+            if(tgt != 61u8 or { ok }) { return(k, @find_top_b) }
+        };
+        k = k + 1
+    };
+    bs.len()
+}
+fn emit_attrs_json(ast: &Ast, sp: Sp, out: &mut String) {
+    out.push_str("[");
+    for(0..sp.n) {
+        k =>
+            if(k > 0) { out.push_str(",") };
+            let at = ast.attrs[ast.ids[sp.s + k]];
+            let (path, raw) = (
+                ast.strs[at.name_idx].as_str(),
+                ast.strs[at.arg_idx].as_str().trim()
+            );
+            let (pbs, mut fc, mut lc) = (path.as_bytes(), path.len(), path.len());
+            for(0..pbs.len()) {
+                ci => if(ci + 1 < pbs.len() and { pbs[ci] == 58u8 } and { pbs[ci + 1] == 58u8 }) {
+                    if(fc == pbs.len()) { fc = ci }; lc = ci
+                }
+            };
+            let (ns, nm) = if(fc < pbs.len()) { (path.slice(0, fc), path.slice(lc + 2, pbs.len())) }
+            else { ("", path) };
+            json_kv(out, "{\"path\":", path);
+            let inn = if((at.flags & 1u8) != 0u8) { ",\"inner\":true" } else { ",\"inner\":false" };
+            out.push_str(inn);
+            let kvs = [
+                (",\"namespace\":", ns), (",\"name\":", nm),
+                (",\"raw\":", raw), (",\"value\":", unquote_s(raw))
+            ];
+            json_kvs(out, &kvs); out.push_str(",\"args\":[");
+            if((at.flags & 2u8) == 0u8 and { raw.len() > 0 }) {
+                let (rbs, mut st, mut pi) = (raw.as_bytes(), 0usize, 0usize);
+                while({ st <= rbs.len() }) {
+                    let rk = find_top_b(rbs, st, 44u8);
+                    let ps = raw.slice(st, rk).trim(); st = rk + 1;
+                    if(ps.len() == 0) { continue(()) };
+                    if(pi > 0) { out.push_str(",") }; pi = pi + 1;
+                    let eq = find_top_b(ps.as_bytes(), 0, 61u8);
+                    if(eq < ps.len()) {
+                        let ak = [
+                            ("{\"key\":", ps.slice(0, eq).trim()),
+                            (",\"value\":", unquote_s(ps.slice(eq + 1, ps.len())))
+                        ];
+                        json_kvs(out, &ak)
+                    } else { json_kv(out, "{\"value\":", unquote_s(ps)) };
+                    out.push_str("}")
+                }
+            };
+            out.push_str("]}")
+    };
+    out.push_str("]")
+}
+fn emit_fields_json(ast: &Ast, fields: Sp, out: &mut String) {
+    out.push_str(",\"fields\":[");
+    for(0..fields.n) {
+        fk =>
+            if(fk > 0) { out.push_str(",") };
+            let f = ast.fields[ast.ids[fields.s + fk]];
+            let fnm = if(f.name_idx != 0 and { ast.strs[f.name_idx].len() > 0 }) {
+                ast.strs[f.name_idx].clone()
+            } else { (fk as i64).to_string() };
+            json_kv(out, "{\"name\":", fnm.as_str()); out.push_str(",\"attrs\":");
+            emit_attrs_json(ast, f.attrs, out); out.push_str("}")
+    };
+    out.push_str("]")
+}
+fn pos_line_col(src: &str, pos: usize) -> (i64, i64) {
+    let (bs, mut ln, mut col) = (src.as_bytes(), 1i64, 1i64);
+    for(0..(if(pos < bs.len()) { pos } else { bs.len() })) {
+        k => if(bs[k] == 10u8) { ln = ln + 1; col = 1 } else { col = col + 1 }
+    };
+    (ln, col)
+}
+fn emit_metadata_json(ast: &Ast) -> String {
+    let (mut out, mut em) = (String::from("{\"file_attrs\":"), 0usize);
+    emit_attrs_json(ast, ast.file_attrs, &mut out); out.push_str(",\"items\":[");
+    for(0..ast.top_items.len()) {
+        ti =>
+            let it = ast.items[ast.top_items[ti]];
+            let ks = match(it.kind) {
+                ItemKind::Fn => "fn", ItemKind::Struct => "struct", ItemKind::Enum => "enum",
+                ItemKind::Trait => "trait", ItemKind::Effect => "effect", ItemKind::Type => "type",
+                ItemKind::Const => "const", ItemKind::Static => "static", ItemKind::Mod => "mod",
+                _ => ""
+            };
+            if(ks.len() == 0) { continue(()) };
+            if(em > 0) { out.push_str(",") }; em = em + 1;
+            let (ln, col) = pos_line_col(ast.src.as_str(), it.start);
+            let (sbs, mut se) = (ast.src.as_bytes(), it.start);
+            while({ se < sbs.len() and { sbs[se] != 123u8 } and { sbs[se] != 59u8 } }) {
+                se = se + 1
+            };
+            let (vis, nm) = (
+                if(it.is_pub) { "pub" } else { "private" },
+                ast.strs[it.name_idx].as_str()
+            );
+            let kvs = [("{\"kind\":", ks), (",\"name\":", nm), (",\"visibility\":", vis)];
+            json_kvs(&mut out, &kvs); json_lc(&mut out, ln, col);
+            json_kv(&mut out, ",\"signature\":", ast.src.as_str().slice(it.start, se).trim());
+            out.push_str(",\"attrs\":"); emit_attrs_json(ast, it.attrs, &mut out);
+            out.push_str(",\"inner_attrs\":"); emit_attrs_json(ast, it.inner_attrs, &mut out);
+            if(it.kind is ItemKind::Struct) { emit_fields_json(ast, it.fields, &mut out) }
+            else if(it.kind is ItemKind::Enum) {
+                out.push_str(",\"variants\":[");
+                for(0..it.sub_items.n) {
+                    vk =>
+                        if(vk > 0) { out.push_str(",") };
+                        let vi = ast.items[ast.ids[it.sub_items.s + vk]];
+                        json_kv(&mut out, "{\"name\":", ast.strs[vi.name_idx].as_str());
+                        out.push_str(",\"attrs\":"); emit_attrs_json(ast, vi.attrs, &mut out);
+                        emit_fields_json(ast, vi.fields, &mut out); out.push_str("}")
+                };
+                out.push_str("]")
+            };
+            out.push_str("}")
+    };
+    out + "]}\n"
+}
+fn print_diag(
+    mods: &Vec<LoadedMod>, dc: &mut DiagCtx, code: &str, file: &str, pos: usize, msg: &str
+) / {Console} {
+    let mut hit = mods.len();
+    for(0..mods.len()) { mi => if(mods[mi].ast.file.as_str() == file) { hit = mi; break(()) } };
+    if(dc.json) {
+        let (ln, col) = if(hit < mods.len()) { pos_line_col(mods[hit].ast.src.as_str(), pos) }
+        else { (1i64, 1i64) };
+        let mut jl = String::new();
+        json_kvs(&mut jl, &[("{\"severity\":\"error\",\"code\":", code), (",\"file\":", file)]);
+        json_lc(&mut jl, ln, col); json_kv(&mut jl, ",\"message\":", msg);
+        let _ = write_stderr((jl + "}\n").into_bytes()); return((), @print_diag)
+    };
+    let (cbs, mut cv) = (code.as_bytes(), 0u32);
+    for(0..cbs.len()) {
+        k =>
+            let c = int(cbs[k]);
+            if(c >= 48 and { c <= 57 }) { cv = cv * 10u32 + ((c - 48) as u32) }
+    };
+    let mut dg = Diagnostic::new(Severity::Error, DiagnosticCode::from_u32(cv), msg);
+    if(hit < mods.len() and { mods[hit].ast.src.len() > 0 }) {
+        let (bs, mut e) = (mods[hit].ast.src.as_bytes(), pos);
+        while({ e < bs.len() }) {
+            let c = int(bs[e]);
+            if((c >= 97 and { c <= 122 }) or { c >= 65 and { c <= 90 } }
+                or { c >= 48 and { c <= 57 } } or { c == 95 }) { e = e + 1 } else { break(()) }
+        };
+        let end = if(pos >= bs.len()) { bs.len() } else if(e > pos) { e } else { pos + 1 };
+        if(dc.sids[hit].is_none()) {
+            dc.sids[hit] = SourceMap::insert(&mut dc.sm, file, mods[hit].ast.src.as_str())
+        };
+        if(dc.sids[hit]) {
+            sid =>
+                Diagnostic::primary(&mut dg, SourceSpan { source: sid, start: pos, end: end }, msg)
+        }
+    };
+    let _ = write_stderr((render_ariadne(&dg, &dc.sm, false) + "\n").into_bytes()); ()
+}
+fn cmd_args(mut c: Command, xs: &[&str]) -> Command {
+    for(0..xs.len()) { i => c = Command::arg(c, xs[i]) }; c
+}
+fn cmd_new(prog: &str, xs: &[&str]) -> Command { cmd_args(Command::new(prog), xs) }
+fn run_cmd(c: Command, err_msg: &str) / {Console, Process} {
+    match(Command::output(c)) {
+        Ok(out) =>
+            if(out.status != 0) {
+                let _ = write_stderr(out.stderr);
+                // SAFETY: terminating compiler process on failed external tool.
+                unsafe { exit(1i32) }
+            },
+        Err(_) =>
+            println(err_msg);
+            // SAFETY: terminating compiler process on failed external tool.
+            unsafe { exit(1i32) }
+    }
+}
+fn lib_rel(lib_dir: &String, rel: &str) -> String {
+    (if(lib_dir.len() > 0) { lib_dir.clone() + "/../" }
+    else { String::from("/home/malek/Projects/grandiose-lower/") }) + rel
+}
+fn link_native(bc_path: &str, out_path: &str, o: &CliOpts, bl: usize) / {Console, Process,
+    std::host::ProcessEnvironment, FileRead} {
+    let opt_f = if(o.opt_lvl == 0) { "-O0" } else if(o.opt_lvl == 1) { "-O1" } else { "-O2" };
+    let glort = if(o.rt_lib.len() > 0) { o.rt_lib.clone() }
+    else { lib_rel(&o.lib_dir, "build/bootstrap/libglorious_rt.a") };
+    let mut mt = String::new();
+    for(0..o.link_args.len()) {
+        li =>
+            if(o.link_args[li].as_str() == "-target" and { li + 1 < o.link_args.len() }
+                and { o.link_args[li + 1].as_str().contains("musl") }) {
+                mt = o.link_args[li + 1].clone()
+            }
+    };
+    let mut cc = cmd_new("clang", &[opt_f]);
+    if(o.emit_dbg) { cc = Command::arg(cc, "-g") };
+    let (lcmd, lerr) = if(mt.len() > 0) {
+        let (obj_p, abi_o) = (String::from(bc_path) + ".o", String::from(bc_path) + ".abi.o");
+        let ms = mt.as_str();
+        if(o.emit_dbg) { cc = Command::arg(cc, "-fno-omit-frame-pointer") };
+        let c1 = cmd_args(cc, &["-target", ms, "-c", bc_path, "-o", obj_p.as_str()]);
+        run_cmd(c1, "error: clang cross compile failed");
+        let (ze, z0) = (env_s("GLORIOUS_ZIG"), env_s("HOME") + "/zig-linux-x86_64-0.14.0");
+        let zig = if(ze.len() > 0) { ze }
+        else if(read_file(z0.clone() + "/lib/std/std.zig").is_ok()) { z0 + "/zig" }
+        else { String::from("zig") };
+        let (zs, ac) = (zig.as_str(), lib_rel(&o.lib_dir, "compiler/runtime/abi_shims.c"));
+        let ca = cmd_new(
+            zs,
+            &["cc", "-target", ms, "-O2", "-c", ac.as_str(), "-o", abi_o.as_str()]
+        );
+        let _ = Command::output(ca);
+        let mut zl = cmd_new(zs, &["cc", "-target", ms, "-static"]);
+        if(o.emit_dbg) { zl = Command::arg(zl, "-g") };
+        let zl2 = cmd_args(zl, &[obj_p.as_str(), abi_o.as_str(), glort.as_str()]);
+        (zl2, "error: zig musl link failed")
+    } else {
+        cc = cmd_args(cc, &[bc_path, glort.as_str()]);
+        for(0..o.link_args.len()) { li => cc = Command::arg(cc, o.link_args[li].as_str()) };
+        (cc, "error: clang link failed")
+    };
+    run_cmd(cmd_args(lcmd, &["-lpthread", "-lm", "-o", out_path]), lerr);
+    let mb = (bl as i64).to_string();
+    println("linked native " + out_path + " from " + mb.as_str() + "B binary .bc")
+}
+fn main() {
+    run_host({
+        let av = args() else { _ => Vec::new() };
+        let help = av.len() >= 2 and { av[1].as_str() == "-h" or { av[1].as_str() == "--help" } };
+        if(av.len() < 3 or { help }) {
+            println(usage_text().as_str());
+            // SAFETY: terminating compiler process after printing CLI usage.
+            unsafe { exit(if(help) { 0i32 } else { 64i32 }) };
+            return((), @main)
+        };
+        let mut o = parse_cli(&av);
+        let (mut rmod, n_mods, pe, ce, cache_bc) = {
+            let (mods, ft) = load_program(o.file.clone(), o.lib_dir.clone());
+            if(not(any_of(mods.len()) { mi => mods[mi].ast.file.as_str() == o.file.as_str() })) {
+                println("error: could not read input file: " + o.file.as_str());
+                // SAFETY: terminating compiler process when input file is unreadable.
+                unsafe { exit(1i32) };
+                return((), @main)
+            };
+            let mut pe = 0usize;
+            let mut dc = DiagCtx {
+                sm: SourceMap::new(),
+                sids: Vec::filled(mods.len(), None),
+                json: o.json_out
+            };
+            for(0..mods.len()) {
+                mi =>
+                    for(0..mods[mi].ast.diags.len()) {
+                        di =>
+                            let d = &mods[mi].ast.diags[di];
+                            print_diag(&mods, &mut dc, "E0001", d.file.as_str(), d.pos, d.msg.as_str());
+                            pe = pe + 1
+                    }
+            };
+            if(o.target is Target::Metadata) {
+                if(pe > 0) {
+                    // SAFETY: terminating compiler process on parse errors in metadata mode.
+                    unsafe { exit(1i32) };
+                    return((), @main)
+                };
+                for(0..mods.len()) {
+                    mi =>
+                        if(mods[mi].ast.file.as_str() == o.file.as_str()) {
+                            write_text(
+                                o.has_out,
+                                &o.out_path,
+                                emit_metadata_json(&mods[mi].ast),
+                                "metadata JSON"
+                            );
+                            break(())
+                        }
+                };
+                return((), @main)
+            };
+            let mut cbc = String::new();
+            let cacheable = o.cache_dir.len() > 0 and { pe == 0 } and { not(o.show_stats) }
+                and { o.target is Target::Native or { o.target is Target::Bc } };
+            if(cacheable) {
+                let mut h = fnv_step(1469598103934665603i64, o.opt_lvl * 4 + (o.emit_dbg as i64) + 17);
+                for(0..mods.len()) {
+                    mi =>
+                        let bs = mods[mi].ast.src.as_bytes();
+                        for(0..bs.len()) { k => h = fnv_step(h, int(bs[k])) };
+                        h = fnv_step(h, 255)
+                };
+                cbc = o.cache_dir.clone() + "/rv_" + (u64_of(h) as i64).to_string().as_str() + ".bc";
+                if(read_file(cbc.clone())) {
+                    cb =>
+                        if(o.target is Target::Bc) {
+                            write_out(&o.out_path, cb, "binary LLVM-22 .bc (cached)")
+                        } else {
+                            link_native(cbc.as_str(), o.out_path.as_str(), &o, cb.len())
+                        };
+                        return((), @main)
+                }
+            };
+            let (rmod, diags) = check_and_lower(&mods, &ft);
+            for(0..diags.len()) {
+                di =>
+                    let d = &diags[di];
+                    print_diag(&mods, &mut dc, d.code.as_str(), d.file.as_str(), d.pos, d.msg.as_str())
+            };
+            (rmod, mods.len(), pe, diags.len(), cbc)
+        };
+        if(o.target is Target::Core) {
+            write_text(o.has_out, &o.out_path, dump_ir_text(&rmod, true), "Core IR");
+            return((), @main)
+        };
+        if(pe == 0 and { ce == 0 }) {
+            optimize_module(&mut rmod, o.opt_lvl);
+            for(0..rmod.strs.items.len()) {
+                si =>
+                    if(rmod.strs.items[si].as_str() == "\"__GLO_EMBEDDED_PTX__\"") {
+                        rmod.strs.items[si] = quote_bytes(&emit_ptx(&rmod, o.sm_arch.as_str()).into_bytes())
+                    } else if(rmod.strs.items[si].as_str() == "\"__GLO_EMBEDDED_SPIRV__\"") {
+                        rmod.strs.items[si] = quote_bytes(&emit_spirv(&rmod))
+                    }
+            }
+        };
+        if(o.show_stats or { o.target is Target::Check }) {
+            let st = &rmod.stats;
+            let kvs = [
+                ("mods", n_mods as i64),
+                ("fns", rmod.fns.len() as i64),
+                ("nodes", rmod.nodes.len() as i64),
+                ("parse_errs", pe as i64),
+                ("check_errs", ce as i64),
+                ("gvn", st.gvn_hits),
+                ("folded", st.folded),
+                ("inlined", st.inlined),
+                ("licm", st.licm_hoisted),
+                ("bce", st.bce_elided),
+                ("mem2reg", st.mem2reg_promos),
+                ("stack", st.stack_promos),
+                ("fbip", st.fbip_reuses),
+                ("dce", st.dce_elided)
+            ];
+            let mut line = String::from("rvsdg_cc:");
+            for(0..14) {
+                k => line.push_str((String::from(" ") + kvs[k].0 + "=" + kvs[k].1.to_string().as_str()).as_str())
+            };
+            println(line.as_str())
+        };
+        if(pe > 0 or { ce > 0 }) {
+            // SAFETY: terminating compiler process with non-zero exit code on compile errors.
+            unsafe { exit(1i32) };
+            return((), @main)
+        };
+        if(not(o.target is Target::Native or { o.target is Target::Bc })) {
+            for(0..rmod.fns.len()) {
+                fi =>
+                    let f = &rmod.fns[fi];
+                    if(f.name.as_str() == "user_main" and { f.root_reg != RN_NONE }
+                        and { f.param_tys.len() == 0 } and { f.eff_mask == 0u64 }
+                        and { f.ret_ty != VT_UNIT }) {
+                        rmod.main_fn = fi as u32
+                    }
+            }
+        };
+        if(o.is_lib) { rmod.main_fn = RN_NONE };
+        match(o.target) {
+            Target::Run =>
+                if(rmod.main_fn != RN_NONE) {
+                    let (res, log) = eval_fn(&rmod, rmod.main_fn, &Vec::new());
+                    for(0..log.len()) { k => println(log[k].to_string().as_str()) };
+                    println("exit=" + res.to_string().as_str())
+                },
+            Target::Native | Target::Bc =>
+                if(not(o.emit_dbg)) { rmod.locs = Vec::new() };
+                let bc = emit_llvm_bc(&rmod, o.emit_dbg);
+                if(cache_bc.len() > 0) {
+                    let _ = create_dir_all(o.cache_dir.as_str());
+                    let _ = write_file(cache_bc.clone(), bc.clone());
+                    ()
+                };
+                if(o.target is Target::Bc) { write_out(&o.out_path, bc, "binary LLVM-22 .bc") }
+                else {
+                    for(0..rmod.link_libs.len()) {
+                        li => o.link_args.push(String::from("-l") + rmod.link_libs[li].as_str())
+                    };
+                    let (bl, is_tmp) = (bc.len(), cache_bc.len() == 0);
+                    let bc_path = if(is_tmp) { o.out_path.clone() + ".bc" } else { cache_bc.clone() };
+                    if(is_tmp) { let _ = write_file(bc_path.clone(), bc); () };
+                    let rm_path = bc_path.clone();
+                    defer if(is_tmp) { let _ = remove_file(rm_path); () };
+                    link_native(bc_path.as_str(), o.out_path.as_str(), &o, bl)
+                },
+            Target::X86 | Target::X86Obj =>
+                if(o.target is Target::X86Obj or { o.is_lib }
+                    or { o.out_path.as_str().ends_with(".o") }) {
+                    write_out(&o.out_path, emit_x86_obj(&rmod), "x86-64 ET_REL .o")
+                } else {
+                    write_out(&o.out_path, emit_x86_elf(&rmod), "x86-64 ELF64");
+                    let _ = Command::output(cmd_new("chmod", &["+x", o.out_path.as_str()]));
+                    ()
+                },
+            Target::C => write_text(o.has_out, &o.out_path, emit_c99(&rmod), "C99"),
+            Target::Ssa => write_text(o.has_out, &o.out_path, dump_ir_text(&rmod, false), "SSA IR"),
+            Target::Wasm => write_out(&o.out_path, emit_wasm(&rmod, o.is_lib), "WASM"),
+            Target::Ptx => write_text(o.has_out, &o.out_path, emit_ptx(&rmod, o.sm_arch.as_str()), "PTX"),
+            Target::Wgsl => write_text(o.has_out, &o.out_path, emit_wgsl(&rmod), "WGSL"),
+            Target::Spirv => write_out(&o.out_path, emit_spirv(&rmod), "SPIR-V 1.5"), _ => ()
+        }; ()
+    })
+}

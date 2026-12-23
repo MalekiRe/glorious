@@ -1,0 +1,9 @@
+// Isolated test: [[u16; 3]; 4] repeat + mutation
+fn main() -> () / Console {
+    let mut m: [[u16; 3]; 4] = [[1u16, 2u16, 3u16]; 4];
+    m[0][0] = 100u16;
+    m[1][1] = 200u16;
+    m[2][2] = 300u16;
+    m[3][0] = 400u16;
+    println(String::from("mat=") + (m[0][0] as i64).to_string().as_str() + "," + (m[1][0] as i64).to_string().as_str() + "," + (m[1][1] as i64).to_string().as_str() + "," + (m[2][2] as i64).to_string().as_str() + "," + (m[3][0] as i64).to_string().as_str() + "," + (m[3][2] as i64).to_string().as_str())
+}

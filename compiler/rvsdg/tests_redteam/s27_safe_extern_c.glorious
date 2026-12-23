@@ -1,0 +1,9 @@
+// Soundness test s27: Calling an `extern "C"` fn outside `unsafe { ... }` (MUST FAIL E0401!)
+extern "C" {
+    fn abs(x: i32) -> i32;
+}
+
+fn main() -> () / Console {
+    let v = abs(-42i32);
+    println((v as i64).to_string())
+}

@@ -1,0 +1,64 @@
+// Round 8 - r8_02: Generic function performing an effect inside `for` with `continue()` + `break()` + `defer`,
+// plus 2-op aborting handler inside a recursive function.
+use std::vec::{Vec};
+
+effect Step {
+    [1, 1] delta() -> i64
+}
+
+effect Bail2 {
+    [0, 1] err_a(v: i64) -> !
+    [0, 1] err_b(v: i64, w: i64) -> !
+}
+
+fn gen_loop_eff<T>(items: &Vec<T>, log: &mut Vec<i64>, score: fn(&T) -> i64) -> i64 / {Step} {
+    defer { log.push(999) };
+    let mut tot = 0i64;
+    for(0..items.len()) { i =>
+        let ci = i as i64;
+        defer { log.push(10 + ci) };
+        if(ci == 1) { continue() };
+        if(ci == 3) { break(()) };
+        tot = tot + score(&items[i]) + delta();
+    };
+    tot
+}
+
+fn rec_abort(n: i64, mode: i64) -> i64 {
+    if(n <= 0) {
+        return(5, @rec_abort)
+    };
+    handle ({
+        if(n == 2 and { mode == 1 }) { err_a(40) };
+        if(n == 2 and { mode == 2 }) { err_b(7, 8) };
+        rec_abort(n - 1, mode) + 1
+    }) {
+        r => r,
+        err_a(v, _k) => v + 100,
+        err_b(v, w, _k) => v * w + 200,
+    }
+}
+
+fn main() -> () / Console {
+    let xs = Vec::from_array([10i64, 20i64, 30i64, 40i64, 50i64]);
+    let mut log: Vec<i64> = Vec::new();
+    let res = handle ({
+        gen_loop_eff(&xs, &mut log, fn(x: &i64) -> i64 { *x })
+    }) {
+        r => r,
+        delta(k) => k(3)
+    };
+    let mut ls = String::new();
+    for(0..log.len()) { i =>
+        if(i > 0) { ls.push_str(",") };
+        ls.push_str(log[i].to_string().as_str());
+    };
+    let ra0 = rec_abort(4, 0);
+    let ra1 = rec_abort(4, 1);
+    let ra2 = rec_abort(4, 2);
+
+    // Expected: geff=46 log=10,11,12,13,999 rec=9,142,258
+    println(String::from("geff=") + res.to_string().as_str()
+        + " log=" + ls.as_str()
+        + " rec=" + ra0.to_string().as_str() + "," + ra1.to_string().as_str() + "," + ra2.to_string().as_str())
+}

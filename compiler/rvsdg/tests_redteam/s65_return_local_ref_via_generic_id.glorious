@@ -1,0 +1,16 @@
+// Soundness s65: smuggling a local reference out of a function via generic identity `id(&x)`
+// MUST FAIL `rvsdg_cc check` with E0304.
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn bad() -> &i64 {
+    let x = 42i64;
+    id(&x)
+}
+
+fn main() / Console {
+    let r = bad();
+    println((*r).to_string());
+}

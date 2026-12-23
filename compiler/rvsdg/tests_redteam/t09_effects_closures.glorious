@@ -1,0 +1,97 @@
+// Red-team test: Effects & Closures — handle inside generic fn (Bool/Option/Result), hint_ty leakage,
+// value arm type transform, 4-arg fiber op, multi-effect fiber, local var/param shadowing effect op & free fn.
+
+effect Ask {
+    [1, 1] ask(a: i64) -> i64
+}
+effect Quad {
+    [0, 1] quad(a: i64, b: i64, c: i64, d: i64) -> i64
+}
+effect E1 { [0, 1] op1(x: i64) -> i64 }
+effect E2 { [0, 1] op2(x: i64) -> i64 }
+
+fn gen_handle_bool<T>(x: T, flag: Bool) -> Bool {
+    handle ({
+        let v = ask(10);
+        discard(x);
+        v == 15 and { flag }
+    }) {
+        r => r,
+        ask(n, k) => k(n + 5)
+    }
+}
+
+fn gen_handle_opt<T>(x: T) -> Option<T> {
+    handle ({
+        let v = ask(1);
+        if(v > 0) { Some(x) } else { None }
+    }) {
+        r => r,
+        ask(n, k) => k(n)
+    }
+}
+
+fn gen_handle_res<T, E>(x: T) -> Result<T, E> {
+    handle ({
+        let v = ask(2);
+        if(v == 2) { Ok(x) } else { Ok(x) }
+    }) {
+        r => r,
+        ask(n, k) => k(n)
+    }
+}
+
+fn free_helper(x: i64) -> i64 { x + 100 }
+
+fn test_shadow_param(ask: fn(i64) -> i64, free_helper: fn(i64) -> i64) -> i64 {
+    ask(10) + free_helper(20)
+}
+
+fn main() -> () / Console {
+    // 1. handle inside generic fn returning Bool / Option<T> / Result<T, E>
+    println(String::from("gen_bool=") + (if(gen_handle_bool(42, true)) { "true" } else { "false" }));
+    match(gen_handle_opt(99i64)) {
+        Some(v) => println(String::from("gen_opt=") + v.to_string().as_str()),
+        None => println("gen_opt=none")
+    };
+    let r: Result<i64, String> = gen_handle_res(55i64);
+    match(r) {
+        Ok(v) => println(String::from("gen_res=") + v.to_string().as_str()),
+        Err(_) => println("gen_res=err")
+    };
+
+    // 2. Fiber handler transforming return type in value arm (i64 -> Option<i64>)
+    let transformed: Option<i64> = handle ({
+        let a = quad(1, 2, 3, 4);
+        a + 10
+    }) {
+        x => Some(x),
+        quad(a, b, c, d, k) =>
+            let s = a + b + c + d;
+            k(s)
+    };
+    match(transformed) {
+        Some(v) => println(String::from("quad_fiber=") + v.to_string().as_str()),
+        None => println("quad_fiber=none")
+    };
+
+    // 3. Multi-effect fiber handler (handling E1 and E2 in one handle block with non-tail k)
+    let multi = handle ({
+        let a = op1(10);
+        let b = op2(20);
+        a + b
+    }) {
+        r => r,
+        op1(x, k) => 1 + k(x * 2),
+        op2(x, k) => 2 + k(x * 3)
+    };
+    println(String::from("multi_eff_fiber=") + multi.to_string().as_str());
+
+    // 4. Local variable & parameter shadowing effect op and free function
+    let s1 = test_shadow_param(fn(x: i64) -> i64 { x * 2 }, fn(x: i64) -> i64 { x * 3 });
+    println(String::from("shadow_param=") + s1.to_string().as_str());
+
+    let ask = fn(x: i64) -> i64 { x + 7 };
+    let free_helper = fn(x: i64) -> i64 { x + 8 };
+    println(String::from("shadow_local=") + (ask(10) + free_helper(20)).to_string().as_str())
+}

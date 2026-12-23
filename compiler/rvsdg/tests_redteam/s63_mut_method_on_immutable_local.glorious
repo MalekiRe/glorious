@@ -1,0 +1,18 @@
+// Soundness s63: calling `&mut Self` method on an immutable `let` binding
+// MUST FAIL `rvsdg_cc check` with E0303.
+
+struct Counter {
+    pub n: i64,
+}
+
+impl Counter {
+    pub fn inc(self: &mut Counter) {
+        self.n = self.n + 1;
+    }
+}
+
+fn main() / Console {
+    let s = Counter { n: 0 };
+    s.inc();
+    println(s.n.to_string());
+}

@@ -1,0 +1,79 @@
+// Round 7 - r7_02: `for`, `while`, AND `loop` with `defer` + `continue()` + `break(())` + early `return`
+// Verifies exact LIFO defer execution order across all 3 loop forms and function return.
+use std::vec::{Vec};
+
+fn run_for_test(log: &mut Vec<i64>) {
+    defer { log.push(900) };
+    for(0..4) { i =>
+        let ci = i as i64;
+        defer { log.push(10 + ci) };
+        if(ci == 1) { continue() };
+        if(ci == 3) { break(()) };
+        log.push(100 + ci);
+    };
+}
+
+fn run_while_test(log: &mut Vec<i64>) -> i64 {
+    defer { log.push(800) };
+    let mut i = 0i64;
+    while({ i < 5 }) {
+        let ci = i;
+        defer { log.push(20 + ci) };
+        i = i + 1;
+        if(ci == 1) { continue() };
+        if(ci == 2) { return(77, @run_while_test) };
+        log.push(200 + ci);
+    };
+    0
+}
+
+fn run_loop_nested(log: &mut Vec<i64>) {
+    let mut outer = 0i64;
+    loop {
+        if(outer >= 2) { break(()) };
+        let co = outer;
+        defer { log.push(300 + co) };
+        let mut inner = 0i64;
+        loop {
+            if(inner >= 3) { break(()) };
+            let ci = inner;
+            defer { log.push(30 + co * 10 + ci) };
+            inner = inner + 1;
+            if(ci == 0) { continue() };
+            if(ci == 1) { break(()) };
+            log.push(999);
+        };
+        outer = outer + 1;
+    };
+}
+
+fn fmt_vec(v: &Vec<i64>) -> String {
+    let mut s = String::new();
+    for(0..v.len()) { i =>
+        if(i > 0) { s.push_str(",") };
+        s.push_str(v[i].to_string().as_str());
+    };
+    s
+}
+
+fn main() -> () / Console {
+    let mut l1: Vec<i64> = Vec::new();
+    run_for_test(&mut l1);
+    // i=0: 100, defer 10; i=1: continue -> defer 11; i=2: 102, defer 12; i=3: break -> defer 13; fn defer 900
+    // Expected: 100,10,11,102,12,13,900
+
+    let mut l2: Vec<i64> = Vec::new();
+    let rv = run_while_test(&mut l2);
+    // ci=0: 200, defer 20; ci=1: continue -> defer 21; ci=2: return(77) -> defer 22, fn defer 800
+    // Expected: rv=77 l2=200,20,21,22,800
+
+    let mut l3: Vec<i64> = Vec::new();
+    run_loop_nested(&mut l3);
+    // outer=0: inner=0 continue -> 30; inner=1 break -> 31; outer defer -> 300
+    // outer=1: inner=0 continue -> 40; inner=1 break -> 41; outer defer -> 301
+    // Expected: 30,31,300,40,41,301
+
+    println(String::from("for=") + fmt_vec(&l1).as_str());
+    println(String::from("while=") + rv.to_string().as_str() + ":" + fmt_vec(&l2).as_str());
+    println(String::from("loop=") + fmt_vec(&l3).as_str())
+}

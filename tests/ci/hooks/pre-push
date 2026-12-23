@@ -64,7 +64,7 @@ else
     while IFS= read -r rel; do
         [ -n "$rel" ] || continue
         case "$rel" in
-            tests/ci/errcases/*|*/tests/ci/errcases/*|packages/tools/*/test/*|*_broken.glorious)
+            tests/ci/errcases/*|*/tests/ci/errcases/*|packages/tools/*/test/*|compiler/rvsdg/tests_redteam/*|*_broken.glorious)
                 continue
                 ;;
         esac

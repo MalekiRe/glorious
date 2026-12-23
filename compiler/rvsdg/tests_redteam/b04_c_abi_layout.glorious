@@ -1,0 +1,104 @@
+// Multi-backend C ABI layout & DWARF debug info stress test:
+// Tests #[repr(C)] alignment, padding, nested #[repr(C)], fixed arrays in #[repr(C)],
+// passing/returning #[repr(C)] structs by value, and exact C ABI size_of/align_of!
+use std::comptime::{size_of, align_of};
+
+// C ABI: offsetof(a)=0, b=8, c=16, d=20, e=24, f=26 -> size=32, align=8
+#[repr(C)]
+struct CPadded {
+    pub a: u8,
+    pub b: i64,
+    pub c: u8,
+    pub d: i32,
+    pub e: u8,
+    pub f: u16,
+}
+
+// C ABI: offsetof(b)=0, d=8, f=12, a=14, c=15 -> size=16, align=8
+#[repr(C)]
+struct CTight {
+    pub b: i64,
+    pub d: i32,
+    pub f: u16,
+    pub a: u8,
+    pub c: u8,
+}
+
+// C ABI: offsetof(tag)=0, inn=8 (size 16, align 8), tail=24 -> size=32, align=8
+#[repr(C)]
+struct CNested {
+    pub tag: u8,
+    pub inn: CTight,
+    pub tail: u8,
+}
+
+// C ABI: offsetof(lead)=0, arr=2 (6 bytes, align 2), end=8 -> size=10, align=2
+#[repr(C)]
+struct CArrU16 {
+    pub lead: u8,
+    pub arr: [u16; 3],
+    pub end: u8,
+}
+
+// C ABI: offsetof(lead)=0, arr=4 (16 bytes, align 4), end=20 -> size=24, align=4
+#[repr(C)]
+struct CArrI32 {
+    pub lead: u8,
+    pub arr: [i32; 4],
+    pub end: u8,
+}
+
+fn roundtrip_padded(p: CPadded) -> CPadded {
+    CPadded { a: p.a + 1u8, b: p.b + 10, c: p.c + 2u8, d: p.d + 20i32, e: p.e + 3u8, f: p.f + 30u16 }
+}
+
+fn roundtrip_nested(n: CNested) -> CNested {
+    CNested {
+        tag: n.tag + 1u8,
+        inn: CTight { b: n.inn.b * 2, d: n.inn.d + 1i32, f: n.inn.f + 1u16, a: n.inn.a, c: n.inn.c },
+        tail: n.tail + 2u8
+    }
+}
+
+fn sum_arr_c(x: CArrI32) -> i64 {
+    (x.lead as i64) + (x.arr[0] as i64) + (x.arr[1] as i64) + (x.arr[2] as i64) + (x.arr[3] as i64) + (x.end as i64)
+}
+
+fn main() -> () / Console {
+    // 1. Exact C ABI size_of / align_of checks
+    let sz_pad = size_of::<CPadded>() as i64;   let al_pad = align_of::<CPadded>() as i64;   // 32 / 8
+    let sz_tgh = size_of::<CTight>() as i64;    let al_tgh = align_of::<CTight>() as i64;    // 16 / 8
+    let sz_nst = size_of::<CNested>() as i64;   let al_nst = align_of::<CNested>() as i64;   // 32 / 8
+    let sz_a16 = size_of::<CArrU16>() as i64;   let al_a16 = align_of::<CArrU16>() as i64;   // 10 / 2
+    let sz_a32 = size_of::<CArrI32>() as i64;   let al_a32 = align_of::<CArrI32>() as i64;   // 24 / 4
+    println(String::from("sizes=")
+        + sz_pad.to_string().as_str() + "/" + al_pad.to_string().as_str() + ","
+        + sz_tgh.to_string().as_str() + "/" + al_tgh.to_string().as_str() + ","
+        + sz_nst.to_string().as_str() + "/" + al_nst.to_string().as_str() + ","
+        + sz_a16.to_string().as_str() + "/" + al_a16.to_string().as_str() + ","
+        + sz_a32.to_string().as_str() + "/" + al_a32.to_string().as_str());
+
+    // 2. Pass & return #[repr(C)] structs by value
+    let p = roundtrip_padded(CPadded { a: 1u8, b: 100, c: 2u8, d: -50i32, e: 3u8, f: 400u16 });
+    println(String::from("pad=")
+        + (p.a as i64).to_string().as_str() + "," + p.b.to_string().as_str() + ","
+        + (p.c as i64).to_string().as_str() + "," + (p.d as i64).to_string().as_str() + ","
+        + (p.e as i64).to_string().as_str() + "," + (p.f as i64).to_string().as_str());
+
+    let n = roundtrip_nested(CNested {
+        tag: 5u8,
+        inn: CTight { b: 50, d: 10i32, f: 20u16, a: 3u8, c: 4u8 },
+        tail: 9u8
+    });
+    println(String::from("nested=")
+        + (n.tag as i64).to_string().as_str() + "," + n.inn.b.to_string().as_str() + ","
+        + (n.inn.d as i64).to_string().as_str() + "," + (n.inn.f as i64).to_string().as_str() + ","
+        + (n.tail as i64).to_string().as_str());
+
+    // 3. Fixed arrays inside #[repr(C)]
+    let a16 = CArrU16 { lead: 7u8, arr: [100u16, 200u16, 300u16], end: 8u8 };
+    let a32 = CArrI32 { lead: 1u8, arr: [-10i32, 20i32, -30i32, 40i32], end: 2u8 };
+    println(String::from("arrs=")
+        + ((a16.lead as i64) + (a16.arr[0] as i64) + (a16.arr[1] as i64) + (a16.arr[2] as i64) + (a16.end as i64)).to_string().as_str()
+        + "," + sum_arr_c(a32).to_string().as_str())
+}

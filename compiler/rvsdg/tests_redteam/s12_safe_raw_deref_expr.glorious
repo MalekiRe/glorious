@@ -1,0 +1,5 @@
+// Soundness test s12: Direct deref of raw pointer expression in safe code *(0 as *const i64) (MUST FAIL E0401!)
+fn main() -> () / Console {
+    let v = *(0i64 as *const i64);
+    println(v.to_string())
+}

@@ -1,0 +1,5 @@
+// Minimal reproducer: Calling a local closure drops its return type (TYK_FN -> fresh_tv), causing .to_string() to SEGFAULT!
+fn main() -> () / Console {
+    let f = fn(x: i64) -> i64 { x + 7 };
+    println(f(10).to_string())
+}

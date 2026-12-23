@@ -1,0 +1,12 @@
+// Soundness s69: assigning `extern "C"` function `malloc` to a function pointer and calling it outside `unsafe`
+// MUST FAIL `rvsdg_cc check` with E0401.
+
+extern "C" {
+    fn malloc(n: usize) -> usize;
+}
+
+fn main() / Console {
+    let f = malloc;
+    let p = f(8usize);
+    println(p.to_string());
+}

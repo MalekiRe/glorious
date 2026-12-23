@@ -1,0 +1,7 @@
+// Soundness test s16: Calling `ptr_read` in 100% safe code (MUST FAIL E0401!)
+use std::intrinsics::{ptr_read};
+
+fn main() -> () / Console {
+    let v = ptr_read<i64>(0usize, 64);
+    println(v.to_string())
+}

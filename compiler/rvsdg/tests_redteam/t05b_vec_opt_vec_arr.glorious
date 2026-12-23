@@ -1,0 +1,29 @@
+// Isolated test: Vec<Option<Vec<[u8; 4]>>>
+use std::vec::{Vec};
+
+fn main() -> () / Console {
+    let mut inner1: Vec<[u8; 4]> = Vec::new();
+    inner1.push([1u8, 2u8, 3u8, 4u8]);
+    inner1.push([10u8, 20u8, 30u8, 40u8]);
+
+    let mut inner2: Vec<[u8; 4]> = Vec::new();
+    inner2.push([250u8, 251u8, 252u8, 253u8]);
+
+    let mut outer: Vec<Option<Vec<[u8; 4]>>> = Vec::new();
+    outer.push(Some(inner1));
+    outer.push(None);
+    outer.push(Some(inner2));
+
+    let mut sum = 0i64;
+    for(0..outer.len()) { i =>
+        match(&outer[i]) {
+            Some(v) =>
+                for(0..v.len()) { j =>
+                    let a = v[j];
+                    sum = sum + (a[0] as i64) + (a[1] as i64) + (a[2] as i64) + (a[3] as i64)
+                },
+            None => sum = sum + 1000
+        }
+    };
+    println(String::from("nested_sum=") + sum.to_string().as_str())
+}

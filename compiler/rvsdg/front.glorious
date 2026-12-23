@@ -1,0 +1,1275 @@
+// M1: Idiomatic Glorious Frontend — Lexer, Fixity Pratt Parser, Typed-Kind Flat AST & Module Loader.
+// Zero hardcoded if/else/while/for/loop/match/return/break/continue syntax: all control flow is stdlib.
+
+use std::vec::{Vec};
+use std::fs::{read_to_string, FileRead};
+use crate::rt_src::{builtin_rt_src};
+use crate::interner::{Interner, str_interner_new, intern_str, last_seg, in_pipe_set};
+
+// ============================================================ 1. LEXER
+
+pub enum TokKind { Eof, Ident, Life, Int, Float, Char, Text, Bytes, Byte, Op, Punct, Bad }
+impl Use<[0, *]> for TokKind {}
+pub struct Tok { pub kind: TokKind, pub start: usize, pub end: usize }
+impl Use<[0, *]> for Tok {}
+
+fn b_at(s: &[u8], i: usize) -> i64 { if(i < s.len()) { int(s[i]) } else { 0 } }
+fn in_rng(b: i64, lo: i64, hi: i64) -> Bool { b >= lo and { b <= hi } }
+fn is_d(b: i64) -> Bool { in_rng(b, 48, 57) }
+fn is_id0(b: i64) -> Bool { in_rng(b, 97, 122) or { in_rng(b, 65, 90) } or { b == 95 } }
+fn is_op_ch(b: i64) -> Bool {
+    match(b) {
+        43 | 45 | 42 | 47 | 60 | 62 | 61 | 33 | 38 | 124 | 37 | 94 | 126 | 63 => true, _ => false
+    }
+}
+fn u8w(b: i64) -> usize {
+    if(b < 128) { 1 } else if(b < 224) { 2 } else if(b < 240) { 3 } else { 4 }
+}
+fn scan_id(s: &[u8], mut j: usize) -> usize {
+    while({ j < s.len() and { is_id0(int(s[j])) or { is_d(int(s[j])) } } }) { j = j + 1 }; j
+}
+fn sl_eq(s: &[u8], a: usize, b: usize, p: &str) -> Bool {
+    let pb = p.as_bytes(); b - a == pb.len() and { all_of(pb.len()) { k => s[a + k] == pb[k] } }
+}
+pub fn hex_dig(b: i64) -> i64 {
+    if(is_d(b)) { b - 48 }
+    else if(in_rng(b, 97, 102)) { b - 87 }
+    else if(in_rng(b, 65, 70)) { b - 55 } else { 99 }
+}
+fn scan_digs(s: &[u8], mut j: usize, base: i64) -> (usize, usize) {
+    let mut c = 0usize;
+    while({ j < s.len() }) {
+        let b = int(s[j]);
+        if(b == 95 and { c > 0 } and { hex_dig(b_at(s, j + 1)) < base }) { j = j + 1 }
+        else if(hex_dig(b) < base) { j = j + 1; c = c + 1 } else { break(()) }
+    };
+    (j, c)
+}
+fn esc_end(s: &[u8], i: usize) -> usize {
+    match(b_at(s, i)) {
+        120 => i + 3,
+        117 if b_at(s, i + 1) == 123 =>
+            let j = scan_digs(s, i + 2, 16).0; if(b_at(s, j) == 125) { j + 1 } else { j },
+        _ => i + 1
+    }
+}
+fn scan_ch(s: &[u8], j: usize) -> usize {
+    let k = if(b_at(s, j) == 92) { esc_end(s, j + 1) } else { j + u8w(b_at(s, j)) };
+    if(b_at(s, k) == 39) { k + 1 } else { k }
+}
+fn lex_op(s: &[u8], i: usize, n: usize, c: i64, c1: i64) -> (Bool, usize) {
+    let (mut j, mut k) = (i + 1, i + 1);
+    while({ j < n and { let ch = int(s[j]); is_op_ch(ch) and { ch != 45 } and { ch != 126 } } }) {
+        j = j + 1
+    };
+    while({ k < j and { int(s[k]) == c } }) { k = k + 1 };
+    let ptr = c == 60 and { j == i + 2 } and { c1 == 42 } and {
+        let mut w = j; while({ w < n and { int(s[w]) == 32 or { int(s[w]) == 9 } } }) { w = w + 1 };
+        let e2 = scan_id(s, w); sl_eq(s, w, e2, "const") or { sl_eq(s, w, e2, "mut") }
+    };
+    let one = j > i + 1 and {
+        (k == j and { c == 62 or { c == 60 } }) or { c == 60 and { c1 == 38 } }
+            or { (c == 42 or { c == 38 } or { c == 33 } or { c == 45 }) and { c1 == 60 } }
+            or { ptr }
+    };
+    let e = if(one) { i + 1 } else { j };
+    let p = (e - i == 1 and { c == 61 })
+        or { e - i == 2 and { (c == 61 or { c == 45 }) and { c1 == 62 } } };
+    (p, e)
+}
+fn lex_num(s: &[u8], i: usize, c: i64, c1: i64, dot: Bool) -> (Bool, usize) {
+    let (sd, base) = if(c == 48) {
+        match(c1) { 120 => (i + 2, 16), 98 => (i + 2, 2), 111 => (i + 2, 8), _ => (i, 10) }
+    } else { (i, 10) };
+    let (mut j, mut flt) = (scan_digs(s, sd, base).0, false);
+    if(base == 10 and { not(dot) }) {
+        if(b_at(s, j) == 46 and { is_d(b_at(s, j + 1)) }) {
+            j = scan_digs(s, j + 1, 10).0;
+            flt = true
+        };
+        if(b_at(s, j) == 101 or { b_at(s, j) == 69 }) {
+            let sg = b_at(s, j + 1) == 45 or { b_at(s, j + 1) == 43 };
+            let (ke, ec) = scan_digs(s, if(sg) { j + 2 } else { j + 1 }, 10);
+            if(ec > 0) { j = ke; flt = true }
+        }
+    };
+    let ke = if(is_id0(b_at(s, j))) { scan_id(s, j + 1) } else { j };
+    (flt or { sl_eq(s, j, ke, "f32") } or { sl_eq(s, j, ke, "f64") }, ke)
+}
+pub fn lex(src_s: &str) -> Vec<Tok> {
+    let (s, n, mut dot, mut out) = (
+        src_s.as_bytes(),
+        src_s.len(),
+        false,
+        Vec::with_capacity(src_s.len() / 4 + 16)
+    );
+    let tks = [
+        TokKind::Eof, TokKind::Ident, TokKind::Life, TokKind::Int, TokKind::Float, TokKind::Char,
+        TokKind::Text, TokKind::Bytes, TokKind::Byte, TokKind::Op, TokKind::Punct, TokKind::Bad
+    ];
+    let mut i = if(b_at(s, 0) == 239 and { b_at(s, 1) == 187 } and { b_at(s, 2) == 191 }) { 3 }
+    else { 0 };
+    while({ i < n }) {
+        let (c, c1) = (int(s[i]), b_at(s, i + 1));
+        if(c == 32 or { c == 9 } or { c == 10 } or { c == 13 }) { i = i + 1; continue(()) };
+        if(c == 47 and { c1 == 47 }) {
+            while({ i < n and { int(s[i]) != 10 } }) { i = i + 1 }; continue(())
+        };
+        if(c == 47 and { c1 == 42 }) {
+            let mut d = 1i64; i = i + 2;
+            while({ d > 0 and { i < n } }) {
+                let (a, b) = (int(s[i]), b_at(s, i + 1));
+                if(a == 42 and { b == 47 }) { d = d - 1; i = i + 2 }
+                else if(a == 47 and { b == 42 }) { d = d + 1; i = i + 2 } else { i = i + 1 }
+            };
+            continue(())
+        };
+        let (ki, e) = match(c) {
+            40 | 41 | 123 | 125 | 91 | 93 | 44 | 59 | 46 | 64 | 35 => (10, i + 1),
+            58 => (10, if(c1 == 58) { i + 2 } else { i + 1 }),
+            34 | 98 if c == 34 or { c1 == 34 } =>
+                let mut j = i + (if(c == 98) { 2 } else { 1 });
+                while({ j < n and { int(s[j]) != 34 } and { int(s[j]) != 10 } }) {
+                    j = if(int(s[j]) == 92) { esc_end(s, j + 1) } else { j + 1 }
+                };
+                (if(c == 98) { 7 } else { 6 }, if(b_at(s, j) == 34) { j + 1 } else { j }),
+            98 if c1 == 39 => (8, scan_ch(s, i + 2)),
+            39 if c1 == 92 or { b_at(s, i + 1 + u8w(c1)) == 39 } => (5, scan_ch(s, i + 1)),
+            39 if is_id0(c1) => (2, scan_id(s, i + 2)),
+            39 => (11, i + 1),
+            _ if is_op_ch(c) => let (p, e2) = lex_op(s, i, n, c, c1); (if(p) { 10 } else { 9 }, e2),
+            _ if is_id0(c) => (1, scan_id(s, i + 1)),
+            _ if is_d(c) => let (f, e2) = lex_num(s, i, c, c1, dot); (if(f) { 4 } else { 3 }, e2),
+            _ => (11, i + u8w(c))
+        };
+        out.push(Tok { kind: tks[ki as usize], start: i, end: e });
+        dot = ki == 10 and { c == 46 }; i = e
+    };
+    out.push(Tok { kind: tks[0], start: n, end: n }); out
+}
+
+// ============================================================ 2. TYPED-KIND FLAT AST
+
+pub enum FixKind { InfixL, InfixR, Infix, Prefix, Postfix }
+impl Use<[0, *]> for FixKind {}
+pub enum AttrScope { Outer, Field, Inner }
+impl Use<[0, *]> for AttrScope {}
+pub enum ItemKind {
+    Fn, Struct, Enum, Trait, Impl, Effect, Type, Const, Let, Static, Use, Mod, Extern, Coerce,
+    Fixity(FixKind)
+}
+impl Use<[0, *]> for ItemKind {}
+pub enum NodeKind {
+    Lit(TokKind), Name, Call, Bin, Un, Block, ArmBlk, Fn, Handle, Label, Tail, Move, Unsafe, Const,
+    Borrow, Deref, Field, Index, Tuple, Array, Repeat, Record, FieldInit, Spread, As, Is, Range,
+    Qual, Assign, Let, Defer, Stmt, LocalFn, PWild, PName, PLit, PCtor, PRecord, PTuple, PArray,
+    PRest, PRef, POr, PRange, PAt, TPath, TRef, TPtr, TTuple, TSlice, TArray, TFn, TNever, THole,
+    TNum, TSpread, TQual, TFor, TEff, TBound, None
+}
+impl Use<[0, *]> for NodeKind {}
+
+pub struct Fixity { pub kind: FixKind, pub prec: i64, pub op: String }
+pub struct Sp { pub s: usize, pub n: usize }
+impl Use<[0, *]> for Sp {}
+pub fn sp0() -> Sp { Sp { s: 0, n: 0 } }
+pub const AST_NONE: usize = 999999999usize;
+
+pub struct SNode {
+    pub kind: NodeKind, pub a: usize, pub b: usize, pub c: usize, pub flags: i64,
+    pub s_idx: usize, pub kids: Sp, pub start: usize, pub end: usize
+}
+impl Use<[0, *]> for SNode {}
+pub struct AArm {
+    pub pats: Sp, pub guard: usize, pub body: usize, pub start: usize, pub end: usize
+}
+impl Use<[0, *]> for AArm {}
+pub struct AParam { pub pat: usize, pub ty: usize, pub name_idx: usize, pub is_ct: Bool }
+impl Use<[0, *]> for AParam {}
+pub struct AField { pub name_idx: usize, pub ty: usize, pub is_pub: Bool, pub attrs: Sp }
+impl Use<[0, *]> for AField {}
+pub struct AAttr { pub name_idx: usize, pub arg_idx: usize, pub flags: u8 }
+impl Use<[0, *]> for AAttr {}
+pub struct ParseDiag { pub file: String, pub pos: usize, pub msg: String }
+pub struct AItem {
+    pub kind: ItemKind, pub name_idx: usize, pub is_pub: Bool, pub is_unsafe: Bool, pub flags: i64,
+    pub body: usize, pub ret_ty: usize, pub eff_ty: usize, pub target_ty: usize,
+    pub trait_ty: usize, pub params: Sp, pub fields: Sp, pub sub_items: Sp, pub attrs: Sp,
+    pub inner_attrs: Sp, pub generics: Sp, pub bounds: Sp, pub start: usize, pub end: usize
+}
+impl Use<[0, *]> for AItem {}
+pub struct Ast {
+    pub file: String, pub src: String, pub strs: Vec<String>, pub nodes: Vec<SNode>,
+    pub arms: Vec<AArm>, pub params: Vec<AParam>, pub fields: Vec<AField>, pub items: Vec<AItem>,
+    pub attrs: Vec<AAttr>, pub ids: Vec<usize>, pub top_items: Vec<usize>, pub file_attrs: Sp,
+    pub mod_decls: Vec<String>, pub use_paths: Vec<String>, pub diags: Vec<ParseDiag>,
+    pub gen_defs: Vec<(usize, usize)>, pub none_k: NodeKind
+}
+fn push_ids(a: &mut Ast, v: &Vec<usize>) -> Sp {
+    let s = a.ids.len(); for(0..v.len()) { i => a.ids.push(v[i]) }; Sp { s: s, n: v.len() }
+}
+
+// ============================================================ 3. PARSER COMBINATORS & FIXITY TABLE
+
+pub struct NkPool {
+    pub name: NodeKind, pub call: NodeKind, pub bin: NodeKind, pub un: NodeKind,
+    pub block: NodeKind, pub arm_blk: NodeKind, pub borrow: NodeKind, pub deref: NodeKind,
+    pub field: NodeKind, pub index: NodeKind, pub tuple: NodeKind, pub array: NodeKind,
+    pub record: NodeKind, pub field_init: NodeKind, pub as_: NodeKind, pub is_: NodeKind,
+    pub assign: NodeKind, pub let_: NodeKind, pub stmt: NodeKind, pub pname: NodeKind,
+    pub pwild: NodeKind, pub pctor: NodeKind, pub tpath: NodeKind, pub tref: NodeKind,
+    pub tnum: NodeKind, pub tbound: NodeKind, pub none: NodeKind, pub lits: [NodeKind; 6]
+}
+impl Use<[0, *]> for NkPool {}
+fn mk_nk_pool() -> NkPool {
+    NkPool {
+        name: NodeKind::Name, call: NodeKind::Call, bin: NodeKind::Bin, un: NodeKind::Un,
+        block: NodeKind::Block, arm_blk: NodeKind::ArmBlk, borrow: NodeKind::Borrow,
+        deref: NodeKind::Deref, field: NodeKind::Field, index: NodeKind::Index,
+        tuple: NodeKind::Tuple, array: NodeKind::Array, record: NodeKind::Record,
+        field_init: NodeKind::FieldInit, as_: NodeKind::As, is_: NodeKind::Is,
+        assign: NodeKind::Assign, let_: NodeKind::Let, stmt: NodeKind::Stmt,
+        pname: NodeKind::PName, pwild: NodeKind::PWild, pctor: NodeKind::PCtor,
+        tpath: NodeKind::TPath, tref: NodeKind::TRef, tnum: NodeKind::TNum,
+        tbound: NodeKind::TBound, none: NodeKind::None,
+        lits: [
+            NodeKind::Lit(TokKind::Int), NodeKind::Lit(TokKind::Float),
+            NodeKind::Lit(TokKind::Char), NodeKind::Lit(TokKind::Text),
+            NodeKind::Lit(TokKind::Bytes), NodeKind::Lit(TokKind::Byte)
+        ]
+    }
+}
+fn lit_nk(p: &P, k: TokKind) -> NodeKind {
+    match(k) {
+        TokKind::Int => p.ft.nk.lits[0], TokKind::Float => p.ft.nk.lits[1],
+        TokKind::Char => p.ft.nk.lits[2], TokKind::Text => p.ft.nk.lits[3],
+        TokKind::Bytes => p.ft.nk.lits[4], _ => p.ft.nk.lits[5]
+    }
+}
+pub struct FixTable { pub fixes: Vec<Fixity>, pub records: Vec<String>, pub nk: NkPool }
+pub fn default_fix_table() -> FixTable {
+    let mut ft = FixTable { fixes: Vec::new(), records: Vec::new(), nk: mk_nk_pool() };
+    let sp = "r1 else,l2 or,l3 and,n4 <,n4 >,n4 <=,n4 >=,n4 ==,n4 !=,l6 +,l6 -,l6 |,l6 ^,l7 *,l7 /,l7 %,l7 &,l7 <<,l7 >>,p8 not,p9 -,p9 ~,";
+    let (bs, mut i) = (sp.as_bytes(), 0usize);
+    while({ i < bs.len() }) {
+        let k = match(int(bs[i])) {
+            114 => FixKind::InfixR,
+            108 => FixKind::InfixL,
+            110 => FixKind::Infix,
+            _ => FixKind::Prefix
+        };
+        let mut e = i + 3; while({ e < bs.len() and { int(bs[e]) != 44 } }) { e = e + 1 };
+        ft.fixes.push(Fixity {
+            kind: k,
+            prec: int(bs[i + 1]) - 48,
+            op: String::from(sp.slice(i + 3, e))
+        });
+        i = e + 1
+    };
+    ft
+}
+
+struct P<'a> {
+    pub ast: Ast, pub str_pool: Interner<String>, pub toks: Vec<Tok>, pub at: usize,
+    pub ft: &'a mut FixTable, pub last_name: String, pub mod_prefix: String, pub in_impl: Bool
+}
+fn ast_str(p: &mut P, s: &str) -> usize { intern_str(&mut p.str_pool, s) as usize }
+fn tok(p: &P, i: usize) -> Tok { p.toks[if(i < p.toks.len()) { i } else { p.toks.len() - 1 }] }
+fn tx_at<'a>(p: &'a P, i: usize) -> &'a str {
+    let t = tok(p, i); p.ast.src.as_str().slice(t.start, t.end)
+}
+fn tk(p: &P, o: usize) -> TokKind { tok(p, p.at + o).kind }
+fn tx<'a>(p: &'a P, o: usize) -> &'a str { tx_at(p, p.at + o) }
+fn at_eof(p: &P) -> Bool { tk(p, 0) is TokKind::Eof }
+fn at_id(p: &P, o: usize) -> Bool { tk(p, o) is TokKind::Ident }
+fn at_s1(p: &P, o: usize, s: &str) -> Bool { not(tk(p, o) is TokKind::Eof) and { tx(p, o) == s } }
+fn at_s(p: &P, s: &str) -> Bool { at_s1(p, 0, s) }
+fn at_end(p: &P, s: &str) -> Bool { at_s(p, s) or { at_eof(p) } }
+fn bump(p: &mut P) { if(not(at_eof(p))) { p.at = p.at + 1 } }
+fn eat_s(p: &mut P, s: &str) -> Bool { if(at_s(p, s)) { bump(p); true } else { false } }
+fn pos(p: &P) -> usize { tok(p, p.at).start }
+fn end_pos(p: &P) -> usize { if(p.at > 0) { p.toks[p.at - 1].end } else { 0 } }
+fn bump_s(p: &mut P) -> String { let s = String::from(tx(p, 0)); bump(p); s }
+fn bump_str(p: &mut P) -> usize { let s = bump_s(p); ast_str(p, s.as_str()) }
+fn fail_at(p: &mut P, po: usize, msg: String) {
+    if(p.ast.diags.len() < 32) {
+        let f = p.ast.file.clone(); p.ast.diags.push(ParseDiag { file: f, pos: po, msg: msg })
+    }
+}
+fn fail(p: &mut P, msg: &str) { let po = pos(p); fail_at(p, po, String::from(msg)) }
+fn req(p: &mut P, s: &str) { if(not(eat_s(p, s))) { fail(p, s) } }
+fn skip_to(p: &mut P, close: &str) { while({ not(at_end(p, close)) }) { bump(p) }; req(p, close) }
+fn eat_for_lt(p: &mut P) -> Bool {
+    if(at_s(p, "for") and { at_s1(p, 1, "<") }) { p.at = p.at + 2; skip_to(p, ">"); true }
+    else { false }
+}
+fn is_upper(s: &str) -> Bool { let b = s.as_bytes(); b.len() > 0 and { in_rng(int(b[0]), 65, 90) } }
+fn is_rec_nm(p: &P, nm: &str) -> Bool {
+    any_of(p.ft.records.len()) { i => p.ft.records[i].as_str() == nm }
+}
+fn eat_dots(p: &mut P) -> Bool {
+    if(at_s(p, ".") and { at_s1(p, 1, ".") }) { p.at = p.at + 2; true } else { false }
+}
+fn scan_close(p: &P, mut j: usize, op: &str, cl: &str) -> usize {
+    let mut d = 1i64;
+    while({ j < p.toks.len() and { d > 0 } }) {
+        let s = tx_at(p, j);
+        d = d + (if(s == op) { 1 } else if(s == cl) { -1 } else { 0 }); j = j + 1
+    };
+    j
+}
+
+fn nd(p: &mut P, k: NodeKind, ab: (usize, usize), fl: i64, si: usize, kd: Sp, st: usize) -> usize {
+    let ep = end_pos(p);
+    p.ast.nodes.push(SNode {
+        kind: k, a: ab.0, b: ab.1, c: AST_NONE, flags: fl, s_idx: si, kids: kd, start: st, end: ep
+    });
+    p.ast.nodes.len() - 1
+}
+fn nd_u(p: &mut P, k: NodeKind, a: usize, fl: i64, si: usize, st: usize) -> usize {
+    nd(p, k, (a, AST_NONE), fl, si, sp0(), st)
+}
+fn nd_s(p: &mut P, k: NodeKind, fl: i64, si: usize, st: usize) -> usize {
+    nd_u(p, k, AST_NONE, fl, si, st)
+}
+fn nd_sp(p: &mut P, k: NodeKind, si: usize, sp: Sp, st: usize) -> usize {
+    nd(p, k, (AST_NONE, AST_NONE), 0, si, sp, st)
+}
+fn nd_e(p: &mut P, k: NodeKind, a: usize, b: usize, s: &str, st: usize) -> usize {
+    let si = ast_str(p, s); nd(p, k, (a, b), 0, si, sp0(), st)
+}
+fn nd_k(p: &mut P, k: NodeKind, ab: (usize, usize), si: usize, v: &Vec<usize>, st: usize) -> usize {
+    let sp = push_ids(&mut p.ast, v); nd(p, k, ab, 0, si, sp, st)
+}
+fn item_blank(k: ItemKind, ni: usize, pb: Bool, un: Bool, at: Sp, st: usize) -> AItem {
+    AItem {
+        kind: k, name_idx: ni, is_pub: pb, is_unsafe: un, flags: 0, body: AST_NONE,
+        ret_ty: AST_NONE, eff_ty: AST_NONE, target_ty: AST_NONE, trait_ty: AST_NONE,
+        params: sp0(), fields: sp0(), sub_items: sp0(), attrs: at, inner_attrs: sp0(),
+        generics: sp0(), bounds: sp0(), start: st, end: st
+    }
+}
+fn push_item(p: &mut P, mut it: AItem, bds: &Vec<usize>) -> usize {
+    it.end = end_pos(p); if(bds.len() > 0) { it.bounds = push_ids(&mut p.ast, bds) };
+    p.ast.items.push(it); p.ast.items.len() - 1
+}
+fn parse_delim(p: &mut P, close: &str, sep: &str, f: fn(&mut P) -> usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    while({ not(at_end(p, close)) }) {
+        let (b0, v) = (p.at, f(p)); if(v != AST_NONE) { out.push(v) };
+        if(sep.len() > 0 and { not(eat_s(p, sep)) }) { break(()) }; if(p.at == b0) { bump(p) }
+    };
+    req(p, close); out
+}
+fn parse_sp(p: &mut P, open: &str, close: &str, sep: &str, f: fn(&mut P) -> usize) -> Sp {
+    if(open.len() > 0 and { not(eat_s(p, open)) }) { fail(p, open); return(sp0(), @parse_sp) };
+    let v = parse_delim(p, close, sep, f); push_ids(&mut p.ast, &v)
+}
+fn find_fix(p: &P, s: &str, pfx: Bool) -> (i64, FixKind) {
+    let mut i = p.ft.fixes.len();
+    while({ i > 0 }) {
+        i = i - 1; let f = &p.ft.fixes[i];
+        let ok = if(pfx) { f.kind is FixKind::Prefix }
+        else { f.kind is FixKind::InfixL | FixKind::InfixR | FixKind::Infix };
+        if(ok and { f.op.as_str() == s }) { return((f.prec, f.kind), @find_fix) }
+    };
+    (-1i64, p.ft.fixes[0].kind)
+}
+fn find_infix(p: &P) -> (i64, FixKind, usize) {
+    if(not(tk(p, 0) is TokKind::Op | TokKind::Ident)) {
+        return((-1i64, p.ft.fixes[0].kind, 0usize), @find_infix)
+    };
+    let adj = p.at + 1 < p.toks.len() and { p.toks[p.at].end == p.toks[p.at + 1].start };
+    let dbl = adj and {
+        (at_s(p, "<") and { at_s1(p, 1, "<") }) or { at_s(p, ">") and { at_s1(p, 1, ">") } }
+    };
+    let (op, nt) = if(dbl) { (if(at_s(p, "<")) { "<<" } else { ">>" }, 2usize) } else {
+        (tx(p, 0), 1usize)
+    };
+    let (pr, fk) = find_fix(p, op, false); (pr, fk, nt)
+}
+fn parse_fix_kind(s: &str, dflt: FixKind) -> (Bool, FixKind) {
+    match(s) {
+        "infixl" => (true, FixKind::InfixL), "infixr" => (true, FixKind::InfixR),
+        "infix" => (true, FixKind::Infix), "prefix" => (true, FixKind::Prefix),
+        "postfix" => (true, FixKind::Postfix), _ => (false, dflt)
+    }
+}
+
+// ============================================================ 4. PATHS, TYPES, GENERICS, PATTERNS
+
+fn parse_path(p: &mut P) -> String {
+    let mut out = String::new();
+    if(tk(p, 0) is TokKind::Ident | TokKind::Op) {
+        out.push_str(tx(p, 0)); bump(p);
+        while({ at_s(p, "::") and { at_id(p, 1) } }) {
+            bump(p); out.push_str("::"); out.push_str(tx(p, 0)); bump(p)
+        }
+    };
+    out
+}
+fn opt_ty(p: &mut P, tok: &str) -> usize { if(eat_s(p, tok)) { parse_ty(p) } else { AST_NONE } }
+fn parse_ret_eff(p: &mut P) -> (usize, usize) {
+    let rt = if(eat_s(p, "->") and { not(at_s(p, "/")) }) { parse_ty(p) } else { AST_NONE };
+    (rt, if(eat_s(p, "/")) { parse_eff_row(p) } else { AST_NONE })
+}
+fn parse_qual_head(p: &mut P) -> (usize, usize, usize) {
+    let sf = parse_ty(p); req(p, "as"); let tr = parse_ty(p); req(p, ">"); req(p, "::");
+    (sf, tr, bump_str(p))
+}
+fn parse_eff_row(p: &mut P) -> usize {
+    let (st, mut ks) = (pos(p), Vec::new());
+    if(eat_s(p, "{")) {
+        while({ not(at_end(p, "}")) }) {
+            if(not(eat_s(p, "|"))) { ks.push(parse_ty(p)) }; eat_s(p, ","); ()
+        };
+        req(p, "}")
+    } else { ks.push(parse_ty(p)); while({ eat_s(p, "+") }) { ks.push(parse_ty(p)) } };
+    nd_k(p, NodeKind::TEff, (AST_NONE, AST_NONE), 0, &ks, st)
+}
+fn parse_ty_or_eff(p: &mut P) -> usize {
+    if(at_s(p, "{")) { parse_eff_row(p) } else { parse_ty(p) }
+}
+fn parse_targ(p: &mut P) -> usize {
+    let st = pos(p);
+    if(at_s(p, "[") and { tk(p, 1) is TokKind::Int } and { at_s1(p, 2, ",") }) {
+        bump(p); skip_to(p, "]"); let q = String::from(p.ast.src.as_str().slice(st, end_pos(p)));
+        nd_s(p, p.ft.nk.tnum, 2, ast_str(p, q.as_str()), st)
+    } else if(at_id(p, 0) and { at_s1(p, 1, "=") }) {
+        let nm = bump_s(p); let nsi = ast_str(p, nm.as_str()); bump(p);
+        let rhs = if(nm.as_str() == "Effects") { parse_eff_row(p) } else { parse_ty(p) };
+        nd_u(p, p.ft.nk.tpath, rhs, 2, nsi, st)
+    } else if(at_s(p, "{")) { nd_u(p, p.ft.nk.tnum, parse_block(p), 3, 0, st) }
+    else { parse_ty(p) }
+}
+fn parse_targs(p: &mut P) -> Vec<usize> {
+    if(eat_s(p, "<")) { parse_delim(p, ">", ",", parse_targ) } else { Vec::new() }
+}
+fn parse_ty_elem(p: &mut P) -> usize {
+    let st = pos(p);
+    if(eat_dots(p)) { nd_u(p, NodeKind::TSpread, parse_ty(p), 0, 0, st) }
+    else { if(at_id(p, 0) and { at_s1(p, 1, ":") }) { p.at = p.at + 2 }; parse_ty(p) }
+}
+fn parse_ty(p: &mut P) -> usize {
+    let st = pos(p);
+    match(tx(p, 0)) {
+        "!" | "_" => let k = if(at_s(p, "!")) { NodeKind::TNever } else { NodeKind::THole }; bump(p); nd_s(p, k, 0, 0, st),
+        "&" | "&&" =>
+            let dbl = at_s(p, "&&"); bump(p);
+            let lf = if(tk(p, 0) is TokKind::Life) { bump_str(p) } else { 0usize };
+            let mu = if(eat_s(p, "mut")) { 1 } else { 0 };
+            let inn = parse_ty(p); let r1 = nd_u(p, p.ft.nk.tref, inn, mu, lf, st);
+            if(dbl) { nd_u(p, p.ft.nk.tref, r1, 0, 0, st) } else { r1 },
+        "*" =>
+            bump(p);
+            let mu = if(eat_s(p, "mut")) { 1 } else { eat_s(p, "const"); 0 };
+            let inn = parse_ty(p); nd_u(p, NodeKind::TPtr, inn, mu, 0, st),
+        "dyn" => bump(p); parse_ty(p),
+        "for" if at_s1(p, 1, "<") => eat_for_lt(p); let inn = parse_ty(p); nd_u(p, NodeKind::TFor, inn, 0, 0, st),
+        "fn" =>
+            bump(p); let sp = parse_sp(p, "(", ")", ",", parse_ty_elem);
+            let re = parse_ret_eff(p); nd(p, NodeKind::TFn, re, 0, 0, sp, st),
+        "(" => let sp = parse_sp(p, "(", ")", ",", parse_ty_elem); nd_sp(p, NodeKind::TTuple, 0, sp, st),
+        "[" =>
+            bump(p); let el = parse_ty(p); let ln = opt_ty(p, ";"); req(p, "]");
+            nd(p, if(ln != AST_NONE) { NodeKind::TArray } else { NodeKind::TSlice }, (el, ln), 0, 0, sp0(), st),
+        "<" => bump(p); let (sf, tr, si) = parse_qual_head(p); let ta = parse_targs(p); nd_k(p, NodeKind::TQual, (sf, tr), si, &ta, st),
+        _ => match(tk(p, 0)) {
+            TokKind::Life => let si = bump_str(p); nd_s(p, p.ft.nk.tpath, 1, si, st),
+            TokKind::Int => let si = bump_str(p); nd_s(p, p.ft.nk.tnum, 0, si, st),
+            TokKind::Ident =>
+                let mut full = parse_path(p); let ta = parse_targs(p);
+                while({ eat_s(p, "::") }) { full.push_str("::"); full.push_str(bump_s(p).as_str()); let _ = parse_targs(p) };
+                let si = ast_str(p, full.as_str()); nd_k(p, p.ft.nk.tpath, (AST_NONE, AST_NONE), si, &ta, st),
+            _ => fail(p, "expected a type"); nd_s(p, NodeKind::THole, 0, 0, st)
+        }
+    }
+}
+fn parse_bounds(p: &mut P, lhs: usize, bds: &mut Vec<usize>) {
+    loop {
+        let st = pos(p); let hr = if(eat_for_lt(p)) { 1i64 } else { 0i64 };
+        let rhs = parse_ty(p); bds.push(nd(p, p.ft.nk.tbound, (lhs, rhs), hr, 0, sp0(), st));
+        if(not(eat_s(p, "+"))) { break(()) }
+    }
+}
+fn parse_generics(p: &mut P, bds: &mut Vec<usize>) -> Sp {
+    let (mut gs, mut defs) = (Vec::new(), Vec::new());
+    if(not(eat_s(p, "<"))) { return(sp0(), @parse_generics) };
+    while({ not(at_end(p, ">")) }) {
+        let (st, is_c) = (pos(p), eat_s(p, "const")); eat_dots(p);
+        if(not(tk(p, 0) is TokKind::Life | TokKind::Ident)) { break(()) };
+        let (is_l, si) = (tk(p, 0) is TokKind::Life, bump_str(p));
+        let g = if(is_c) {
+            let s = String::from("$") + p.str_pool.items[si].as_str();
+            ast_str(p, s.as_str())
+        } else { si };
+        gs.push(g); let lhs = nd_s(p, p.ft.nk.tpath, if(is_l) { 1 } else { 0 }, si, st);
+        if(eat_s(p, ":") and { not(eat_s(p, "EffectRow")) }) { parse_bounds(p, lhs, bds) };
+        defs.push(opt_ty(p, "=")); if(not(eat_s(p, ","))) { break(()) }
+    };
+    req(p, ">"); let sp = push_ids(&mut p.ast, &gs);
+    for(0..defs.len()) {
+        k => if(defs[k] != AST_NONE) { p.ast.gen_defs.push((sp.s + k, defs[k])) }
+    };
+    sp
+}
+fn parse_where(p: &mut P, bds: &mut Vec<usize>) {
+    if(not(eat_s(p, "where"))) { return((), @parse_where) };
+    while({ not(at_s(p, "{") or { at_s(p, ";") } or { at_eof(p) }) }) {
+        let (b0, lhs) = (p.at, parse_ty(p)); if(eat_s(p, ":")) { parse_bounds(p, lhs, bds) };
+        if(not(eat_s(p, ",")) or { p.at == b0 }) { break(()) }
+    }
+}
+fn parse_neg(p: &mut P, as_pat: Bool) -> usize {
+    let (st, s) = (pos(p), String::from("-") + tx(p, 0)); bump(p);
+    if(as_pat) { nd_s(p, NodeKind::PLit, 1, ast_str(p, s.as_str()), st) }
+    else { nd_e(p, p.ft.nk.lits[0], AST_NONE, AST_NONE, s.as_str(), st) }
+}
+fn parse_range_hi(p: &mut P, as_pat: Bool, nb: Bool) -> (i64, usize) {
+    if(eat_s(p, "=-")) { (1i64, parse_neg(p, as_pat)) } else {
+        let ic = if(eat_s(p, "=")) { 1i64 } else { 0i64 };
+        let hi = if(as_pat) {
+            if(eat_s(p, "-")) { parse_neg(p, true) } else {
+                let (st, si) = (pos(p), bump_str(p));
+                nd_s(p, NodeKind::PLit, 0, si, st)
+            }
+        } else { parse_bin(p, 6, nb, false) };
+        (ic, hi)
+    }
+}
+fn parse_pat(p: &mut P) -> usize {
+    let (st, first) = (pos(p), parse_pat1(p)); if(not(at_s(p, "|"))) { return(first, @parse_pat) };
+    let mut alts = Vec::from_array([first]); while({ eat_s(p, "|") }) { alts.push(parse_pat1(p)) };
+    nd_k(p, NodeKind::POr, (AST_NONE, AST_NONE), 0, &alts, st)
+}
+fn parse_pat_elem(p: &mut P) -> usize {
+    let (st, ma) = (pos(p), at_s(p, "mut") and { at_s1(p, 2, "@") } and { at_s1(p, 3, ".") });
+    let off = if(ma) { 1usize } else { 0usize };
+    if(at_id(p, off) and { at_s1(p, off + 1, "@") } and { at_s1(p, off + 2, ".") }) {
+        if(ma) { bump(p) }; let nm = bump_str(p); p.at = p.at + 3;
+        nd_s(p, NodeKind::PRest, if(ma) { 1 } else { 0 }, nm, st)
+    } else if(eat_dots(p)) {
+        let inn = if(not(in_pipe_set("|,|)|]|", tx(p, 0)))) { parse_pat(p) } else { AST_NONE };
+        nd_u(p, NodeKind::PRest, inn, 0, 0, st)
+    } else { parse_pat(p) }
+}
+fn parse_rec_pf(p: &mut P) -> usize {
+    let st = pos(p);
+    if(eat_dots(p)) { nd_s(p, NodeKind::PRest, 0, 0, st) } else {
+        let fnm = bump_str(p); let sub = if(eat_s(p, ":")) { parse_pat(p) } else { AST_NONE };
+        nd_u(p, p.ft.nk.pname, sub, 4, fnm, st)
+    }
+}
+fn parse_pat1(p: &mut P) -> usize {
+    let (st, k) = (pos(p), tk(p, 0));
+    match(tx(p, 0)) {
+        "_" => bump(p); nd_s(p, p.ft.nk.pwild, 0, 0, st),
+        "let" => bump(p); let nm = bump_str(p); nd_s(p, p.ft.nk.pname, 2, nm, st),
+        "mut" =>
+            bump(p); let nm = bump_str(p);
+            if(eat_s(p, "@")) { let sub = parse_pat1(p); nd_u(p, NodeKind::PAt, sub, 1, nm, st) }
+            else { nd_s(p, p.ft.nk.pname, 1, nm, st) },
+        "&" =>
+            bump(p);
+            let mu = if(eat_s(p, "mut")) { 1 } else { 0 };
+            let sub = parse_pat1(p);
+            nd_u(p, NodeKind::PRef, sub, mu, 0, st),
+        "(" | "[" =>
+            let is_t = at_s(p, "("); bump(p);
+            let sp = parse_sp(p, "", if(is_t) { ")" } else { "]" }, ",", parse_pat_elem);
+            nd_sp(p, if(is_t) { NodeKind::PTuple } else { NodeKind::PArray }, 0, sp, st),
+        _ if(at_s(p, "-") and { tk(p, 1) is TokKind::Int })
+            or { k is TokKind::Int | TokKind::Char | TokKind::Byte | TokKind::Text } =>
+            let lo = if(eat_s(p, "-")) { parse_neg(p, true) } else {
+                let si = bump_str(p);
+                nd_s(p, NodeKind::PLit, 0, si, st)
+            };
+            if(eat_dots(p)) {
+                let (ic, hi) = parse_range_hi(p, true, false);
+                nd(p, NodeKind::PRange, (lo, hi), ic, 0, sp0(), st)
+            }
+            else { lo },
+        _ if k is TokKind::Ident =>
+            if(at_s1(p, 1, "@")) {
+                let nm = bump_str(p);
+                bump(p);
+                let sub = parse_pat1(p);
+                nd_u(p, NodeKind::PAt, sub, 0, nm, st)
+            }
+            else {
+                let path = parse_path(p);
+                let (si, ls) = (ast_str(p, path.as_str()), last_seg(path.as_str()));
+                if(at_s(p, "(")) {
+                    let sp = parse_sp(p, "(", ")", ",", parse_pat_elem);
+                    nd_sp(p, p.ft.nk.pctor, si, sp, st)
+                }
+                else if(at_s(p, "{") and { is_upper(ls) or { is_rec_nm(p, ls) } }) {
+                    let sp = parse_sp(p, "{", "}", ",", parse_rec_pf);
+                    nd_sp(p, NodeKind::PRecord, si, sp, st)
+                } else { nd_s(p, p.ft.nk.pname, 0, si, st) }
+            },
+        _ => fail(p, "expected pattern"); bump(p); nd_s(p, p.ft.nk.pwild, 0, 0, st)
+    }
+}
+
+// ============================================================ 5. EXPRESSIONS (ZERO FAKE CONTROL FLOW!)
+
+fn parse_expr(p: &mut P) -> usize { parse_bin(p, 0, false, false) }
+fn parse_bin(p: &mut P, min_p: i64, nb: Bool, no_as: Bool) -> usize {
+    let (st, mut lhs) = (pos(p), parse_unary(p, nb));
+    if(not(no_as)) {
+        while({ eat_s(p, "as") }) {
+            let t = parse_ty(p);
+            lhs = nd_e(p, p.ft.nk.as_, lhs, t, "", st)
+        }
+    };
+    loop {
+        let (pr, fk, nt) = find_infix(p);
+        if(pr >= 0) {
+            if(pr < min_p) { break(()) };
+            let op = if(nt == 2) { String::from(if(at_s(p, "<")) { "<<" } else { ">>" }) }
+            else { String::from(tx(p, 0)) };
+            p.at = p.at + nt;
+            let rhs = parse_bin(p, if(fk is FixKind::InfixR) { pr } else { pr + 1 }, nb, false);
+            lhs = nd_e(p, p.ft.nk.bin, lhs, rhs, op.as_str(), st)
+        } else if(5 >= min_p and { eat_dots(p) }) {
+            let (ic, rhs) = parse_range_hi(p, false, nb);
+            lhs = nd(p, NodeKind::Range, (lhs, rhs), ic, 0, sp0(), st)
+        } else if(4 >= min_p and { eat_s(p, "is") }) {
+            let pt = parse_pat(p); lhs = nd_e(p, p.ft.nk.is_, lhs, pt, "", st)
+        } else { break(()) }
+    };
+    lhs
+}
+fn parse_unary(p: &mut P, nb: Bool) -> usize {
+    let st = pos(p);
+    if(at_s(p, "-") and { tk(p, 1) is TokKind::Int | TokKind::Float }) {
+        let k = tk(p, 1); bump(p); let s = String::from("-") + bump_s(p).as_str();
+        return(nd_e(p, lit_nk(p, k), AST_NONE, AST_NONE, s.as_str(), st), @parse_unary)
+    };
+    if(tk(p, 0) is TokKind::Op | TokKind::Ident) {
+        let (pr, _) = find_fix(p, tx(p, 0), true);
+        if(pr >= 0) {
+            let op = bump_s(p); let rhs = parse_bin(p, pr, nb, true);
+            return(nd_e(p, p.ft.nk.un, rhs, AST_NONE, op.as_str(), st), @parse_unary)
+        }
+    };
+    if(at_s(p, "&") or { at_s(p, "&&") }) {
+        let dbl = at_s(p, "&&"); bump(p); let mu = if(eat_s(p, "mut")) { 1usize } else { 0usize };
+        let inn = if(at_s(p, "*")) { parse_unary(p, nb) } else { parse_postfix(p, true) };
+        let e = nd_e(p, p.ft.nk.borrow, inn, mu, "", st);
+        return(if(dbl) { nd_e(p, p.ft.nk.borrow, e, 0, "", st) } else { e }, @parse_unary)
+    };
+    if(tk(p, 0) is TokKind::Op) {
+        let bs = tx(p, 0).as_bytes(); let amp = bs.len() > 0 and { int(bs[0]) == 38 };
+        let f = if(amp) { 1usize } else { 0usize };
+        if(bs.len() > f and { all_of(bs.len() - f) { i => int(bs[f + i]) == 42 } }) {
+            let stars = bs.len() - f; bump(p); let mut cur = parse_unary(p, nb);
+            for(0..stars) { _ => cur = nd_e(p, p.ft.nk.deref, cur, AST_NONE, "", st) };
+            return(if(amp) { nd_e(p, p.ft.nk.borrow, cur, 0, "", st) } else { cur }, @parse_unary)
+        }
+    };
+    parse_postfix(p, nb)
+}
+fn looks_targs(p: &P) -> Bool {
+    let (mut j, n, mut ad, mut pd) = (p.at + 1, p.toks.len(), 1i64, 0i64);
+    while({ j < n }) {
+        let t = tx_at(p, j);
+        let dd = match(t) { "(" | "[" | "{" => 1, ")" | "]" | "}" => -1, _ => 0 };
+        if(dd != 0) { if(dd < 0 and { pd == 0 }) { return(false, @looks_targs) }; pd = pd + dd }
+        else if(pd == 0) {
+            if(t == "<") { ad = ad + 1 }
+            else if(t == ">") {
+                ad = ad - 1;
+                if(ad == 0) {
+                    let nx = tx_at(p, j + 1);
+                    return(j + 1 < n and { nx == "(" or { nx == "::" } }, @looks_targs)
+                }
+            } else if(in_pipe_set("|;|=>|=|==|!=|<=|>=|and|or|let|else|", t)) {
+                return(false, @looks_targs)
+            }
+        };
+        j = j + 1
+    };
+    false
+}
+fn parse_spread(p: &mut P) -> usize {
+    let st = pos(p);
+    if(eat_dots(p)) { let e = parse_expr(p); nd_e(p, NodeKind::Spread, e, AST_NONE, "", st) }
+    else { parse_expr(p) }
+}
+fn parse_call_args(p: &mut P, nb: Bool) -> Vec<usize> {
+    req(p, "("); let mut args = parse_delim(p, ")", ",", parse_spread);
+    if(not(nb)) { while({ at_s(p, "{") }) { args.push(parse_braced(p)) } }; args
+}
+fn parse_rec_fi(p: &mut P) -> usize {
+    let (fst, fnm) = (pos(p), bump_s(p));
+    let val = if(eat_s(p, ":")) { parse_expr(p) } else {
+        nd_e(p, p.ft.nk.name, AST_NONE, AST_NONE, fnm.as_str(), fst)
+    };
+    nd_e(p, p.ft.nk.field_init, val, AST_NONE, fnm.as_str(), fst)
+}
+fn parse_postfix(p: &mut P, nb: Bool) -> usize {
+    let (st, mut e) = (pos(p), parse_primary(p, nb));
+    loop {
+        let ek = p.ast.nodes[e].kind;
+        if((ek is NodeKind::Name | NodeKind::Field) and {
+            (at_s(p, "<") and { looks_targs(p) }) or { at_s(p, "::") and { at_s1(p, 1, "<") } }
+        }) {
+            eat_s(p, "::"); let mut all_ta = parse_targs(p);
+            if(eat_s(p, "::")) {
+                let nm = bump_s(p);
+                if(at_s(p, "<") and { looks_targs(p) }) {
+                    let ta2 = parse_targs(p); for(0..ta2.len()) { k => all_ta.push(ta2[k]) }
+                };
+                e = nd_e(p, p.ft.nk.field, e, AST_NONE, nm.as_str(), st)
+            };
+            if(not(at_s(p, "("))) { break(()) };
+            let args = parse_call_args(p, nb);
+            let (sp, tsp) = (push_ids(&mut p.ast, &args), push_ids(&mut p.ast, &all_ta));
+            e = nd(p, p.ft.nk.call, (e, tsp.s), 1, 0, sp, st); p.ast.nodes[e].c = tsp.n
+        } else if(at_s(p, "(")) {
+            let args = parse_call_args(p, nb);
+            e = nd_k(p, p.ft.nk.call, (e, AST_NONE), 0, &args, st)
+        } else if(at_s(p, "{")) {
+            let nm = last_seg(p.last_name.as_str());
+            let hf = at_s1(p, 1, "}") or { at_id(p, 1) and { in_pipe_set("|:|,|", tx(p, 2)) } };
+            if(ek is NodeKind::Name and { is_rec_nm(p, nm) or { is_upper(nm) and { hf } } }) {
+                let rn = p.ast.nodes[e].s_idx; let sp = parse_sp(p, "{", "}", ",", parse_rec_fi);
+                e = nd_sp(p, p.ft.nk.record, rn, sp, st)
+            } else if(nb) { break(()) } else {
+                let mut args = Vec::new(); while({ at_s(p, "{") }) { args.push(parse_braced(p)) };
+                e = nd_k(p, p.ft.nk.call, (e, AST_NONE), 0, &args, st)
+            }
+        } else if(eat_s(p, "[")) {
+            let ix = parse_expr(p);
+            req(p, "]");
+            e = nd_e(p, p.ft.nk.index, e, ix, "", st)
+        }
+        else if(at_s(p, ".") and { not(at_s1(p, 1, ".")) }) {
+            bump(p); let f = bump_s(p); e = nd_e(p, p.ft.nk.field, e, AST_NONE, f.as_str(), st)
+        } else { break(()) }
+    };
+    e
+}
+fn parse_primary(p: &mut P, nb: Bool) -> usize {
+    let (st, k) = (pos(p), tk(p, 0));
+    if(
+        k is TokKind::Int | TokKind::Float | TokKind::Char | TokKind::Text | TokKind::Bytes | TokKind::Byte
+    ) {
+        let s = bump_s(p);
+        return(nd_e(p, lit_nk(p, k), AST_NONE, AST_NONE, s.as_str(), st), @parse_primary)
+    };
+    match(tx(p, 0)) {
+        "[" =>
+            bump(p);
+            if(eat_s(p, "]")) { nd_s(p, p.ft.nk.array, 0, 0, st) } else {
+                let e0 = parse_expr(p);
+                if(eat_s(p, ";")) {
+                    let n = parse_expr(p);
+                    req(p, "]");
+                    nd_e(p, NodeKind::Repeat, e0, n, "", st)
+                } else {
+                    let mut es = Vec::from_array([e0]);
+                    while({ eat_s(p, ",") and { not(at_s(p, "]")) } }) { es.push(parse_expr(p)) };
+                    req(p, "]"); nd_k(p, p.ft.nk.array, (AST_NONE, AST_NONE), 0, &es, st)
+                }
+            },
+        "tail" if at_id(p, 1) or { at_s1(p, 1, "(") } or { at_s1(p, 1, "<") } =>
+            bump(p); let e = parse_postfix(p, nb); nd_e(p, NodeKind::Tail, e, AST_NONE, "", st),
+        "<" =>
+            bump(p); let (ty, tr, si) = parse_qual_head(p);
+            let args = if(at_s(p, "(")) { parse_call_args(p, nb) } else { Vec::new() };
+            nd_k(p, NodeKind::Qual, (ty, tr), si, &args, st),
+        "move" =>
+            bump(p); let mut lk = 1usize;
+            while({ at_id(p, lk) and { at_s1(p, lk + 1, ",") } }) { lk = lk + 2 };
+            if(at_id(p, lk)) { lk = lk + 1 };
+            if(at_s(p, "(") and { at_s1(p, lk, ")") } and { at_s1(p, lk + 1, "{") }) {
+                let sp = parse_sp(p, "(", ")", ",", bump_str); let blk = parse_braced(p);
+                nd(p, NodeKind::Move, (blk, AST_NONE), 1, 0, sp, st)
+            } else { let e = parse_unary(p, nb); nd_e(p, NodeKind::Move, e, AST_NONE, "", st) },
+        "handle" =>
+            bump(p);
+            let b = parse_bin(p, 0, true, false);
+            let ar = parse_arm_blk(p);
+            nd_e(p, NodeKind::Handle, b, ar, "", st),
+        "const" | "comptime" | "unsafe" if at_s1(p, 1, "{") =>
+            let is_u = at_s(p, "unsafe"); bump(p);
+            let b = if(is_u) { parse_block(p) } else { parse_braced(p) };
+            nd_e(p, if(is_u) { NodeKind::Unsafe } else { NodeKind::Const }, b, AST_NONE, "", st),
+        "fn" =>
+            bump(p);
+            let ps = parse_params(p);
+            let (rt, ef) = parse_ret_eff(p);
+            let body = parse_block(p);
+            let id = nd(p, NodeKind::Fn, (body, rt), 0, 0, ps, st); p.ast.nodes[id].c = ef; id,
+        "@" =>
+            bump(p); let nm = bump_s(p);
+            if(not(nb) and { at_s(p, ":") or { at_s(p, "{") } }) {
+                let ty = opt_ty(p, ":");
+                let blk = parse_block(p);
+                nd_e(p, NodeKind::Label, blk, ty, nm.as_str(), st)
+            } else { nd_e(p, NodeKind::Label, AST_NONE, AST_NONE, nm.as_str(), st) },
+        "(" =>
+            bump(p); let (mut es, mut cm) = (Vec::new(), false);
+            while({ not(at_end(p, ")")) }) {
+                es.push(parse_spread(p));
+                if(eat_s(p, ",")) { cm = true } else { break(()) }
+            };
+            req(p, ")");
+            if(es.len() == 1 and { not(cm) }) { es[0] } else {
+                nd_k(p, p.ft.nk.tuple, (AST_NONE, AST_NONE), 0, &es, st)
+            },
+        "{" => parse_braced(p),
+        _ if k is TokKind::Ident =>
+            let path = parse_path(p);
+            p.last_name = path.clone();
+            nd_e(p, p.ft.nk.name, AST_NONE, AST_NONE, path.as_str(), st),
+        _ =>
+            fail(p, "expected an expression");
+            if(not(in_pipe_set("|;|}|)|,|", tx(p, 0)))) { bump(p) };
+            nd_e(p, p.ft.nk.lits[0], AST_NONE, AST_NONE, "0", st)
+    }
+}
+fn parse_braced(p: &mut P) -> usize {
+    let (mut j, mut d, n, mut arm) = (p.at + 1, 0i64, p.toks.len(), false);
+    while({ j < n }) {
+        let s = tx_at(p, j);
+        if(s == "(" or { s == "{" }) { d = d + 1 }
+        else if(s == ")" or { s == "}" }) { if(d == 0) { break(()) }; d = d - 1 }
+        else if(d == 0 and { s == "=>" }) { arm = true; break(()) }
+        else if(d == 0 and { s == ";" }) { break(()) };
+        j = j + 1
+    };
+    if(arm) { parse_arm_blk(p) } else { parse_block(p) }
+}
+fn parse_arm(p: &mut P) -> usize {
+    let (st, mut ps) = (pos(p), Vec::new());
+    if(not(at_s(p, "=>"))) {
+        ps.push(parse_pat(p));
+        while({ eat_s(p, ",") and { not(at_s(p, "=>") or { at_s(p, "if") }) } }) {
+            ps.push(parse_pat(p))
+        }
+    };
+    let gd = if(eat_s(p, "if")) { parse_expr(p) } else { AST_NONE };
+    req(p, "=>"); let body = parse_stmts(p);
+    let (psp, aep) = (push_ids(&mut p.ast, &ps), end_pos(p));
+    p.ast.arms.push(AArm { pats: psp, guard: gd, body: body, start: st, end: aep });
+    if(not(eat_s(p, ",")) and { not(at_s(p, "}")) }) { eat_s(p, ";"); () }; p.ast.arms.len() - 1
+}
+fn parse_arm_blk(p: &mut P) -> usize {
+    let st = pos(p);
+    let sp = parse_sp(p, "{", "}", "", parse_arm);
+    nd_sp(p, p.ft.nk.arm_blk, 0, sp, st)
+}
+fn parse_block(p: &mut P) -> usize {
+    let st = pos(p); req(p, "{"); let res = parse_stmts(p); req(p, "}");
+    p.ast.nodes[res].start = st; p.ast.nodes[res].end = end_pos(p); res
+}
+fn at_stmt_end(p: &P) -> Bool { at_s(p, "}") or { at_s(p, ",") } or { at_eof(p) } }
+fn parse_stmts(p: &mut P) -> usize {
+    let (st, mut ss) = (pos(p), Vec::new());
+    while({ not(at_stmt_end(p)) }) {
+        let (sst, b0) = (pos(p), p.at);
+        match(tx(p, 0)) {
+            "fn" if at_id(p, 1) and { at_s1(p, 2, "(") or { at_s1(p, 2, "<") } } =>
+                let it = parse_fn(p, false, false, sp0(), sst); eat_s(p, ";");
+                ss.push(nd_e(p, NodeKind::LocalFn, it, AST_NONE, "", sst)),
+            "let" =>
+                bump(p); let pt = parse_pat(p); let ty = opt_ty(p, ":");
+                let init = if(eat_s(p, "=")) { parse_expr(p) } else { AST_NONE };
+                if(not(eat_s(p, ";")) and { not(at_stmt_end(p)) }) {
+                    fail(p, "expected `;`");
+                    while({ not(at_s(p, ";") or { at_s(p, "}") } or { at_eof(p) }) }) { bump(p) };
+                    eat_s(p, ";");
+                    ()
+                };
+                let id = nd(p, p.ft.nk.let_, (pt, init), 0, 0, sp0(), sst);
+                p.ast.nodes[id].c = ty;
+                ss.push(id),
+            "defer" =>
+                bump(p);
+                let e = parse_expr(p);
+                eat_s(p, ";");
+                ss.push(nd_e(p, NodeKind::Defer, e, AST_NONE, "", sst)),
+            _ =>
+                let e = parse_expr(p);
+                if(in_pipe_set("|=|+=|-=|*=|/=|%=|&=||=|^=|<<=|>>=|", tx(p, 0))) {
+                    let op = bump_s(p); let rhs = parse_expr(p); eat_s(p, ";");
+                    ss.push(nd_e(p, p.ft.nk.assign, e, rhs, op.as_str(), sst))
+                } else if(eat_s(p, ";")) { ss.push(nd_e(p, p.ft.nk.stmt, e, AST_NONE, "", sst)) }
+                else { ss.push(e); if(at_stmt_end(p)) { break(()) } }
+        };
+        if(p.at == b0) { bump(p) }
+    };
+    nd_k(p, p.ft.nk.block, (AST_NONE, AST_NONE), 0, &ss, st)
+}
+
+// ============================================================ 6. ITEMS & MODULE LOADER
+
+fn looks_pat_param(p: &P) -> Bool {
+    let t0 = tx(p, 0);
+    if(t0 == "mut" or { at_id(p, 0) and { at_s1(p, 1, ":") } }
+        or { t0 == "_" and { in_pipe_set("|:|,|)|", tx(p, 1)) } }) {
+        return(true, @looks_pat_param)
+    };
+    if(at_id(p, 0) and { not(is_upper(t0)) } and { in_pipe_set("|,|)|", tx(p, 1)) }) {
+        return(
+            not(in_pipe_set(
+                "|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|char|str|",
+                t0
+            )),
+            @looks_pat_param
+        )
+    };
+    let s0 = if(t0 == "(") { p.at + 1 }
+    else if(at_id(p, 0) and { is_upper(t0) } and { at_s1(p, 1, "(") }) { p.at + 2 }
+    else { return(false, @looks_pat_param) };
+    let j = scan_close(p, s0, "(", ")"); j < p.toks.len() and { tx_at(p, j) == ":" }
+}
+fn parse_param(p: &mut P) -> usize {
+    let is_ct = eat_s(p, "comptime");
+    let (pt, ty, ni) = if((at_id(p, 0) or { in_pipe_set("|_|mut|(|", tx(p, 0)) })
+        and { looks_pat_param(p) }) {
+        let q = parse_pat(p); let t = opt_ty(p, ":"); (q, t, p.ast.nodes[q].s_idx)
+    } else { (AST_NONE, parse_ty(p), 0usize) };
+    p.ast.params.push(AParam { pat: pt, ty: ty, name_idx: ni, is_ct: is_ct });
+    p.ast.params.len() - 1
+}
+fn parse_params(p: &mut P) -> Sp { parse_sp(p, "(", ")", ",", parse_param) }
+fn parse_attr_bal(p: &mut P, is_eq: Bool) -> (String, Bool) {
+    let (a0, mut bad) = (pos(p), false);
+    let mut stk = if(is_eq) { Vec::new() } else { Vec::from_array([41u8]) };
+    while({ (is_eq or { stk.len() > 0 }) and { not(at_eof(p)) } }) {
+        let (s, n) = (tx(p, 0), stk.len());
+        match(s) {
+            "(" | "[" | "{" =>
+                stk.push(if(s == "(") { 41u8 } else if(s == "[") { 93u8 } else { 125u8 });
+                bump(p),
+            ")" | "]" | "}" =>
+                let cl = if(s == ")") { 41u8 } else if(s == "]") { 93u8 } else { 125u8 };
+                if(is_eq and { cl == 93u8 } and { n == 0 }) { break(()) };
+                if(n > 0 and { stk[n - 1] == cl }) {
+                    let _ = stk.pop();
+                    if(is_eq or { n > 1 }) { bump(p) }
+                }
+                else {
+                    bad = true;
+                    if(cl == 93u8 and { is_eq or { n == 1 } }) { break(()) };
+                    bump(p)
+                },
+            _ => bump(p)
+        }
+    };
+    bad = bad or { stk.len() > 0 }; let arg = String::from(p.ast.src.as_str().slice(a0, pos(p)));
+    if(not(is_eq)) { if(bad) { eat_s(p, ")"); () } else { req(p, ")") } }; (arg, bad)
+}
+fn join_ns(prefix: &str, seg: &str) -> String {
+    if(prefix.len() > 0) { String::from(prefix) + "::" + seg } else { String::from(seg) }
+}
+fn parse_attrs(p: &mut P, scope: AttrScope) -> Sp {
+    let mut ats = Vec::new();
+    while({ at_s(p, "#") and { not(scope is AttrScope::Inner) or { at_s1(p, 1, "!") } } }) {
+        let a_pos = pos(p); bump(p); let is_in = eat_s(p, "!"); req(p, "[");
+        let (nm, mut arg, mut afl, mut bad) = (
+            parse_path(p),
+            String::new(),
+            if(is_in) { 1u8 } else { 0u8 },
+            false
+        );
+        if(eat_s(p, "(") or { eat_s(p, "=") }) {
+            let is_eq = tx_at(p, p.at - 1) == "="; if(is_eq) { afl = afl | 2u8 };
+            let (a, u) = parse_attr_bal(p, is_eq); arg = a; bad = u
+        };
+        let ns = nm.as_str();
+        if(bad) {
+            fail_at(p, a_pos, String::from("unbalanced delimiter in attribute `") + ns + "`");
+            eat_s(p, "]");
+            ()
+        }
+        else { req(p, "]") };
+        if(nm.len() > 0 and { not(ns.contains("::")) }) {
+            let bi = ns.starts_with("spirv_") or {
+                "|inline|repr|link|export_name|no_mangle|gpu|gpu_kernel|smem|kernel|intrinsic|lang|prelude|test|cfg|allow|warn|deny|forbid|deprecated|doc|must_use|cold|hot|target_feature|align|packed|transparent|track_caller|non_exhaustive|derive|soa|extern|no_inline|no_std|feature|used|section|link_section|link_name|linkage|unwind|naked|simd|no_builtins|optimize|sanitize|bench|ignore|should_panic|expect|diagnostic|path|soa_layout|comptime|pure|linear|effect|handler|rewrite|abi|weak|alias|hidden|export|import|entry|workgroup_size|compute|vertex|fragment|location|binding|group|builtin|shared|device|host|global|constant|restrict|volatile|atomic|".contains((String::from(
+                    "|"
+                ) + ns + "|").as_str())
+            };
+            if(scope is AttrScope::Field) {
+                fail_at(
+                    p,
+                    a_pos,
+                    String::from("attribute `") + ns
+                        + "` on field or variant must be namespaced (e.g. `ns::" + ns + "`)"
+                )
+            } else if(not(bi)) {
+                fail_at(p, a_pos, String::from("attribute `") + ns + "` is not known")
+            }
+        };
+        let (nsi, asi) = (ast_str(p, ns), ast_str(p, arg.as_str()));
+        p.ast.attrs.push(AAttr { name_idx: nsi, arg_idx: asi, flags: afl });
+        ats.push(p.ast.attrs.len() - 1)
+    };
+    push_ids(&mut p.ast, &ats)
+}
+fn parse_fn(p: &mut P, pb: Bool, un: Bool, at: Sp, st: usize) -> usize {
+    let mut bds = Vec::new(); req(p, "fn");
+    let mut it = item_blank(ItemKind::Fn, bump_str(p), pb, un, at, st);
+    it.generics = parse_generics(p, &mut bds); it.params = parse_params(p);
+    let (rt, ef) = parse_ret_eff(p); it.ret_ty = rt; it.eff_ty = ef; parse_where(p, &mut bds);
+    it.body = if(at_s(p, "{")) { parse_block(p) } else { eat_s(p, ";"); AST_NONE };
+    push_item(p, it, &bds)
+}
+fn eat_pub(p: &mut P) -> Bool {
+    if(not(eat_s(p, "pub"))) { return(false, @eat_pub) };
+    if(eat_s(p, "(")) { skip_to(p, ")") };
+    true
+}
+fn parse_fields(p: &mut P) -> (Sp, i64) {
+    let rec = if(eat_s(p, "{")) { true }
+    else if(eat_s(p, "(")) { false } else { return((sp0(), 0i64), @parse_fields) };
+    let (close, mut out) = (if(rec) { "}" } else { ")" }, Vec::new());
+    while({ not(at_end(p, close)) }) {
+        let (b0, fat, fp) = (p.at, parse_attrs(p, AttrScope::Field), eat_pub(p));
+        let fnm = if(rec) { let n = bump_str(p); req(p, ":"); n }
+        else { if(at_id(p, 0) and { at_s1(p, 1, ":") }) { p.at = p.at + 2 }; 0usize };
+        let ty = parse_ty(p);
+        p.ast.fields.push(AField { name_idx: fnm, ty: ty, is_pub: fp, attrs: fat });
+        out.push(p.ast.fields.len() - 1);
+        if(not(eat_s(p, ","))) { break(()) };
+        if(p.at == b0) { bump(p) }
+    };
+    req(p, close); (push_ids(&mut p.ast, &out), if(rec) { 1i64 } else { 0i64 })
+}
+fn parse_variant(p: &mut P) -> usize {
+    let (at, st) = (parse_attrs(p, AttrScope::Field), pos(p));
+    let mut it = item_blank(ItemKind::Struct, bump_str(p), true, false, at, st);
+    let (vfs, vfl) = parse_fields(p); it.fields = vfs; it.flags = vfl; push_item(p, it, &Vec::new())
+}
+fn parse_eff_op(p: &mut P) -> usize {
+    let st = pos(p); let mult = if(eat_s(p, "[")) { skip_to(p, "]"); 1i64 } else { 0i64 };
+    let mut it = item_blank(ItemKind::Fn, bump_str(p), true, false, sp0(), st);
+    it.flags = mult; it.params = parse_params(p); it.ret_ty = opt_ty(p, "->");
+    eat_s(p, ","); eat_s(p, ";"); push_item(p, it, &Vec::new())
+}
+fn parse_use_tree(p: &mut P, prefix: &str) {
+    if(eat_s(p, "{")) {
+        while({ not(at_end(p, "}")) }) {
+            parse_use_tree(p, prefix);
+            if(not(eat_s(p, ","))) { break(()) }
+        };
+        req(p, "}")
+    } else if(tk(p, 0) is TokKind::Op | TokKind::Ident) {
+        let (is_id, seg) = (at_id(p, 0), bump_s(p)); let full = join_ns(prefix, seg.as_str());
+        if(is_id and { eat_s(p, "::") }) { parse_use_tree(p, full.as_str()) }
+        else if(is_id and { eat_s(p, "as") }) {
+            let al = bump_s(p);
+            p.ast.use_paths.push(full + " as " + al.as_str())
+        }
+        else { p.ast.use_paths.push(full) }
+    }
+}
+fn parse_item(p: &mut P) -> usize {
+    let (st, at) = (pos(p), parse_attrs(p, AttrScope::Outer));
+    if(at_end(p, "}")) { return(AST_NONE, @parse_item) };
+    let (pb, un, mut bds) = (eat_pub(p), eat_s(p, "unsafe"), Vec::new());
+    if(at_s(p, "fn")) { return(parse_fn(p, pb, un, at, st), @parse_item) };
+    let mut it = item_blank(ItemKind::Use, 0, pb, un, at, st);
+    match(tx(p, 0)) {
+        "struct" =>
+            bump(p); let nm = bump_s(p); it.kind = ItemKind::Struct; it.name_idx = ast_str(p, nm.as_str());
+            it.generics = parse_generics(p, &mut bds); parse_where(p, &mut bds);
+            let (fs, fl) = parse_fields(p); it.fields = fs; it.flags = fl;
+            parse_where(p, &mut bds); eat_s(p, ";"); if(fl == 1) { p.ft.records.push(nm) },
+        "enum" | "effect" =>
+            let is_e = at_s(p, "enum"); bump(p); it.kind = if(is_e) { ItemKind::Enum } else { ItemKind::Effect };
+            it.name_idx = bump_str(p); it.generics = parse_generics(p, &mut bds); parse_where(p, &mut bds);
+            it.sub_items = if(is_e) { parse_sp(p, "{", "}", ",", parse_variant) } else { parse_sp(p, "{", "}", "", parse_eff_op) },
+        "trait" | "type" =>
+            let is_tr = at_s(p, "trait"); bump(p); it.kind = if(is_tr) { ItemKind::Trait } else { ItemKind::Type };
+            it.is_unsafe = is_tr and { un }; it.name_idx = bump_str(p); it.generics = parse_generics(p, &mut bds);
+            if(eat_s(p, ":") and { is_tr or { not(eat_s(p, "EffectRow")) } }) {
+                let sl = nd_s(p, p.ft.nk.tpath, 0, it.name_idx, st); parse_bounds(p, sl, &mut bds)
+            };
+            if(is_tr) { parse_where(p, &mut bds); it.sub_items = parse_sp(p, "{", "}", "", parse_item) } else {
+                if(eat_s(p, "=")) {
+                    it.target_ty = parse_ty_or_eff(p); while({ eat_s(p, "+") }) { let _ = parse_ty_or_eff(p) }
+                };
+                eat_s(p, ";"); ()
+            },
+        "impl" =>
+            bump(p); it.kind = ItemKind::Impl; it.generics = parse_generics(p, &mut bds);
+            it.flags = if(eat_s(p, "!")) { 1 } else { 0 }; let t1 = parse_ty(p);
+            if(eat_s(p, "for")) { it.trait_ty = t1; it.target_ty = parse_ty(p) } else { it.target_ty = t1 };
+            parse_where(p, &mut bds); let prev = p.in_impl; p.in_impl = true;
+            it.sub_items = parse_sp(p, "{", "}", "", parse_item); p.in_impl = prev,
+        "const" | "static" | "let" =>
+            it.kind = match(tx(p, 0)) { "const" => ItemKind::Const, "static" => ItemKind::Static, _ => ItemKind::Let };
+            bump(p); it.name_idx = bump_str(p); it.ret_ty = opt_ty(p, ":");
+            if(eat_s(p, "=")) { it.body = parse_expr(p) }; eat_s(p, ";"); (),
+        "use" | "coerce" =>
+            let is_u = at_s(p, "use"); bump(p);
+            if(is_u) { parse_use_tree(p, "") } else { it.kind = ItemKind::Coerce; it.name_idx = bump_str(p) };
+            eat_s(p, ";"); (),
+        "mod" =>
+            bump(p); let nm = bump_s(p); it.kind = ItemKind::Mod; it.name_idx = ast_str(p, nm.as_str());
+            let full_m = join_ns(p.mod_prefix.as_str(), nm.as_str());
+            if(eat_s(p, ";")) { p.ast.mod_decls.push(full_m) } else {
+                let prev = p.mod_prefix.clone(); p.mod_prefix = full_m; req(p, "{");
+                it.inner_attrs = parse_attrs(p, AttrScope::Inner);
+                it.sub_items = parse_sp(p, "", "}", "", parse_item); p.mod_prefix = prev
+            },
+        "extern" =>
+            bump(p); if(tk(p, 0) is TokKind::Text) { bump(p) };
+            if(at_s(p, "fn")) {
+                let fi = parse_fn(p, pb, un, at, st); p.ast.items[fi].flags = 100; return(fi, @parse_item)
+            };
+            it.kind = ItemKind::Extern; it.sub_items = parse_sp(p, "{", "}", "", parse_item);
+            for(0..it.sub_items.n) { k => p.ast.items[p.ast.ids[it.sub_items.s + k]].flags = 100 },
+        "infixl" | "infixr" | "infix" | "prefix" | "postfix" =>
+            let (_, fk) = parse_fix_kind(tx(p, 0), p.ft.fixes[0].kind); bump(p);
+            if(fk is FixKind::Postfix) { eat_s(p, "."); () } else { bump(p) };
+            it.kind = ItemKind::Fixity(fk); it.name_idx = bump_str(p);
+            it.body = if(eat_s(p, "=")) { let tp = parse_path(p); ast_str(p, tp.as_str()) } else { it.name_idx };
+            if(eat_s(p, "ref")) { let _ = parse_path(p) }; eat_s(p, ";"); (),
+        _ =>
+            if(p.in_impl) {
+                fail(p, "expected `fn` or `const`");
+                while({ not(in_pipe_set("|;|}|fn|const|pub|", tx(p, 0))) or { at_eof(p) } }) { bump(p) }; eat_s(p, ";"); ()
+            } else { fail(p, "expected item"); bump(p) };
+            return(AST_NONE, @parse_item)
+    };
+    push_item(p, it, &bds)
+}
+pub fn parse_file(file: String, src: String, ft: &mut FixTable) -> Ast {
+    let toks = lex(src.as_str()); let n = toks.len();
+    let ast = Ast {
+        file: file, src: src, strs: Vec::new(), nodes: Vec::new(),
+        arms: Vec::new(), params: Vec::new(), fields: Vec::new(), items: Vec::new(),
+        attrs: Vec::new(), ids: Vec::new(), top_items: Vec::new(), file_attrs: sp0(),
+        mod_decls: Vec::new(), use_paths: Vec::new(), diags: Vec::new(), gen_defs: Vec::new(),
+        none_k: ft.nk.none
+    };
+    let mut p = P {
+        ast: ast,
+        str_pool: str_interner_new(),
+        toks: toks,
+        at: 0,
+        ft: ft,
+        last_name: String::new(),
+        mod_prefix: String::new(),
+        in_impl: false
+    };
+    for(0..(if(n > 2) { n - 2 } else { 0 })) {
+        i =>
+            let s = tx_at(&p, i);
+            if(s == "struct" and { p.toks[i + 1].kind is TokKind::Ident }) {
+                let mut j = i + 2; if(tx_at(&p, j) == "<") { j = scan_close(&p, j + 1, "<", ">") };
+                while({ j < n and { not(in_pipe_set("|{|(|;|", tx_at(&p, j))) } }) { j = j + 1 };
+                if(j < n and { tx_at(&p, j) == "{" }) {
+                    p.ft.records.push(String::from(tx_at(&p, i + 1)))
+                }
+            } else if(p.toks[i + 1].kind is TokKind::Int) {
+                let (ok, fk) = parse_fix_kind(s, p.ft.fixes[0].kind);
+                if(ok and { not(fk is FixKind::Postfix) }) {
+                    let (pb, mut pr) = (tx_at(&p, i + 1).as_bytes(), 0i64);
+                    for(0..pb.len()) { k => pr = pr * 10 + (int(pb[k]) - 48) };
+                    p.ft.fixes.push(Fixity {
+                        kind: fk,
+                        prec: pr,
+                        op: String::from(tx_at(&p, i + 2))
+                    })
+                }
+            }
+    };
+    p.ast.file_attrs = parse_attrs(&mut p, AttrScope::Inner);
+    while({ not(at_eof(&p)) }) {
+        let (b0, it) = (p.at, parse_item(&mut p));
+        if(it != AST_NONE) { p.ast.top_items.push(it) };
+        if(p.at == b0) { bump(&mut p) }
+    };
+    p.ast.strs = p.str_pool.items;
+    p.ast
+}
+pub struct LoadedMod { pub mod_path: String, pub ast: Ast }
+fn load_mod(
+    fp: String,
+    mp: String,
+    ft: &mut FixTable,
+    out: &mut Vec<LoadedMod>
+) -> Bool / FileRead {
+    if(any_of(out.len()) { i => out[i].ast.file.as_str() == fp.as_str() }) {
+        return(true, @load_mod)
+    };
+    let src = read_to_string(fp.as_str()) else { _ => return(false, @load_mod) };
+    let ast = parse_file(fp.clone(), src, ft); let mds = ast.mod_decls.clone();
+    out.push(LoadedMod { mod_path: mp.clone(), ast: ast });
+    let (b, mut sl, mut dt) = (fp.as_bytes(), 0usize, fp.len());
+    for(0..b.len()) { i => if(int(b[i]) == 47) { sl = i + 1 } };
+    for(sl..b.len()) { i => if(int(b[i]) == 46) { dt = i } };
+    let dir = if(sl > 0) { fp.as_str().slice(0, sl - 1) } else { "." };
+    let st_dir = String::from(dir) + "/" + fp.as_str().slice(sl, dt);
+    for(0..mds.len()) {
+        i =>
+            let (m_raw, cmp) = (mds[i].as_str(), join_ns(mp.as_str(), mds[i].as_str()));
+            let (mb, mut rel, mut k, mut lst) = (m_raw.as_bytes(), String::new(), 0usize, 0usize);
+            while({ k < mb.len() }) {
+                if(k + 1 < mb.len() and { int(mb[k]) == 58 } and { int(mb[k + 1]) == 58 }) {
+                    rel.push_str("/"); k = k + 2; lst = k
+                } else { rel.push_str(m_raw.slice(k, k + 1)); k = k + 1 }
+            };
+            let base = m_raw.slice(lst, m_raw.len());
+            let bs2 = [String::from(dir) + "/" + rel.as_str(), st_dir.clone() + "/" + rel.as_str()];
+            for(0..4) {
+                ci =>
+                    let p = if(ci % 2 == 0) { bs2[ci / 2].clone() + ".glorious" }
+                    else { bs2[ci / 2].clone() + "/" + base + ".glorious" };
+                    if(load_mod(p, cmp.clone(), ft, out)) { break(()) }
+            }
+    };
+    true
+}
+fn scan_std_mods(mods: &Vec<LoadedMod>, from: usize, wanted: &mut Vec<String>) {
+    for(from..mods.len()) { ci => for(0..2) {
+        pass =>
+            let v = if(pass == 0) { &mods[ci].ast.use_paths } else { &mods[ci].ast.strs };
+            for(0..v.len()) { i =>
+                let s = v[i].as_str();
+                if(s.starts_with("std::")) {
+                    let (rest, mut e) = (s.slice(5, s.len()), 0usize); let bs = rest.as_bytes();
+                    while({
+                        e < bs.len()
+                            and {
+                                let c = int(bs[e]);
+                                in_rng(c, 97, 122) or { is_d(c) } or { c == 95 }
+                            }
+                    }) { e = e + 1 };
+                    if(e > 0) { wanted.push(String::from(rest.slice(0, e))) }
+                } }
+    } }
+}
+pub fn load_program(entry: String, lib_dir: String) -> (Vec<LoadedMod>, FixTable) / FileRead {
+    let (mut ft, mut mods) = (default_fix_table(), Vec::new());
+    let rt = parse_file(String::from("<__rvrt>"), builtin_rt_src(), &mut ft);
+    mods.push(LoadedMod { mod_path: String::from("__rvrt"), ast: rt });
+    if(lib_dir.len() > 0) {
+        let pre = [
+            "prelude/core", "prelude/operators", "prelude/intrinsics", "prelude/world",
+            "prelude/scalars", "prelude/integers", "prelude/floats", "prelude/slices",
+            "prelude/string", "prelude/vec", "prelude/console", "prelude/layouts", "std/value"
+        ];
+        for(0..13) { i =>
+            let mp = String::from(if(i == 12) { "std::value" } else { "prelude" });
+            let _ = load_mod(lib_dir.clone() + "/" + pre[i] + ".glorious", mp, &mut ft, &mut mods)
+        }
+    };
+    let crate_start = mods.len(); let _ = load_mod(entry, String::from("crate"), &mut ft, &mut mods);
+    if(lib_dir.len() > 0) {
+        let (mut wanted, mut wi) = (Vec::new(), 0usize); scan_std_mods(&mods, crate_start, &mut wanted);
+        while({ wi < wanted.len() }) {
+            let (m, prev_n) = (wanted[wi].clone(), mods.len()); wi = wi + 1;
+            let _ = load_mod(lib_dir.clone() + "/std/" + m.as_str() + ".glorious", String::from("std::") + m.as_str(), &mut ft, &mut mods);
+            scan_std_mods(&mods, prev_n, &mut wanted)
+        }
+    };
+    (mods, ft)
+}

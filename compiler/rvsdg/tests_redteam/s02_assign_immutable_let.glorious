@@ -1,0 +1,6 @@
+// Soundness test s02: Assigning to immutable `let x = 1` (MUST FAIL, not segfault!)
+fn main() -> () / Console {
+    let x = 1i64;
+    x = 2;
+    println(x.to_string())
+}

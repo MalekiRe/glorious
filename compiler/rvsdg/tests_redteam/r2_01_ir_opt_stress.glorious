@@ -1,0 +1,90 @@
+// Round 2 - ir_opt stress: mem2reg aliasing via `let mut p = &mut x`, FBIP MEM_REUSE UAF/dirty memory,
+// LICM hoisting UDIV/UREM out of 0-trip loop, constant folding edge cases (INT64_MIN/-1, NaN, -0.0, shifts >= 64),
+// and struct constructor -> extract SROA truncation.
+use std::intrinsics::{mem_alloc, mem_free, ptr_read, ptr_write};
+
+struct LinearBuf { pub a: i64, pub b: i64 }
+impl Use<[0, 1]> for LinearBuf {}
+
+fn test_mem2reg_alias() -> i64 {
+    let mut x = 10i64;
+    let mut p = &mut x;
+    *p = 99;
+    // Expected: 99! (At -O2, ir_opt mem2reg may fail to mark x escaped by MEM_CELL(x) and return stale 10!)
+    x
+}
+
+fn test_licm_udiv_zero(d: u64, n: i64) -> u64 {
+    let mut acc = 7u64;
+    let mut i = 0i64;
+    // Loop executes 0 times when n == 0, so 100u64 / d must NOT be hoisted out of the loop!
+    while({ i < n }) {
+        let q = 100u64 / d;
+        acc = acc + q;
+        i = i + 1
+    };
+    acc
+}
+
+fn test_nan_and_neg_zero() -> String {
+    let z = 0.0;
+    let nz = -0.0;
+    let nan = z / z;
+    let eq_nan = nan == nan;       // Expected: false
+    let ne_nan = nan != nan;       // Expected: true
+    let lt_nan = nan < 1.0;        // Expected: false
+    let gt_nan = nan > 1.0;        // Expected: false
+    let le_nan = nan <= 1.0;       // Expected: false
+    let ge_nan = nan >= 1.0;       // Expected: false
+    let eq_nz = nz == z;           // Expected: true
+    String::from("")
+        + (if(eq_nan) { "T" } else { "F" })
+        + (if(ne_nan) { "T" } else { "F" })
+        + (if(lt_nan) { "T" } else { "F" })
+        + (if(gt_nan) { "T" } else { "F" })
+        + (if(le_nan) { "T" } else { "F" })
+        + (if(ge_nan) { "T" } else { "F" })
+        + (if(eq_nz)  { "T" } else { "F" })
+}
+
+fn test_fbip_reuse_dirty() -> i64 {
+    // Allocate a Use<[0,1]> 16-byte struct, let it go unused in inner scope -> Perceus MEM_FREE(p, 16),
+    // then mem_alloc(16, 8) (which MUST return zeroed, valid memory!).
+    let mut dirty = 0i64;
+    {
+        let _b = LinearBuf { a: 123456, b: 654321 };
+        ()
+    };
+    unsafe {
+        let p = mem_alloc(16usize, 8usize);
+        dirty = ptr_read<i64>(p, 64);
+        mem_free(p)
+    };
+    dirty
+}
+
+fn test_gvn_across_mut() -> i64 {
+    let mut a = [10i64, 20i64];
+    let x1 = a[0] + 1;
+    a[0] = 50;
+    let x2 = a[0] + 1;
+    // Expected: 11 + 51 = 62
+    x1 + x2
+}
+
+#[inline(always)]
+fn get_small(x: i64) -> i64 {
+    let s = Small { a: x as u8, b: x as i8 };
+    (s.a as i64) + (s.b as i64)
+}
+struct Small { pub a: u8, pub b: i8 }
+
+fn main() -> () / Console {
+    println(String::from("mem2reg_alias=") + test_mem2reg_alias().to_string().as_str());
+    println(String::from("licm_udiv0=") + (test_licm_udiv_zero(0u64, 0) as i64).to_string().as_str());
+    println(String::from("nan_nz=") + test_nan_and_neg_zero().as_str());
+    println(String::from("fbip_zero=") + test_fbip_reuse_dirty().to_string().as_str());
+    println(String::from("gvn_mut=") + test_gvn_across_mut().to_string().as_str());
+    // Expected for x=255: a=255, b=-1 -> 254 (tests inline SROA vs narrow field load)
+    println(String::from("sroa_small=") + get_small(255).to_string().as_str())
+}

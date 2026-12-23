@@ -1,0 +1,73 @@
+// Round 6 - r6_05: Standalone (--library '') multi-backend parity torture!
+// Tests closures capturing locals, mutual recursion, structs by value & &mut,
+// negative i8/i16/i32 sign extension, u8/u16/u32 zero extension, f64 NaN & -0.0 == 0.0.
+// Returns exit code 0 if EVERY check passes; non-zero bitmask otherwise!
+
+struct Acc {
+    pub sum: i64,
+    pub tag: i64,
+}
+
+fn bump_acc(a: &mut Acc, delta: i64) {
+    a.sum = a.sum + delta;
+    a.tag = a.tag + 1;
+}
+
+fn take_acc_val(a: Acc) -> i64 {
+    a.sum * 10 + a.tag
+}
+
+fn is_even(n: i64) -> i64 {
+    if(n == 0) { 1 } else { is_odd(n - 1) }
+}
+
+fn is_odd(n: i64) -> i64 {
+    if(n == 0) { 0 } else { is_even(n - 1) }
+}
+
+fn apply_twice(f: fn(i64) -> i64, x: i64) -> i64 {
+    f(f(x))
+}
+
+fn main() -> i64 {
+    let mut fail = 0i64;
+
+    // Bit 0: closure capturing local passed to higher-order fn
+    let k = 7i64;
+    let addk = fn(x: i64) -> i64 { x + k };
+    if(apply_twice(addk, 10) != 24) { fail = fail | 1 };
+
+    // Bit 1: mutual recursion
+    if(is_even(14) != 1 or { is_odd(14) != 0 } or { is_odd(15) != 1 }) { fail = fail | 2 };
+
+    // Bit 2: struct &mut + by-value pass
+    let mut a = Acc { sum: 5, tag: 0 };
+    bump_acc(&mut a, 10);
+    bump_acc(&mut a, 20);
+    if(take_acc_val(a) != 352) { fail = fail | 4 };
+
+    // Bit 3: signed i8/i16/i32 sign extension vs unsigned u8/u16/u32 zero extension
+    let s8: i8 = -5i8;
+    let u8v: u8 = 250u8;
+    let s16: i16 = -300i16;
+    let u16v: u16 = 60000u16;
+    let s32: i32 = -100000i32;
+    let u32v: u32 = 3000000000u32;
+    if((s8 as i64) != -5) { fail = fail | 8 };
+    if((u8v as i64) != 250) { fail = fail | 8 };
+    if((s16 as i64) != -300) { fail = fail | 8 };
+    if((u16v as i64) != 60000) { fail = fail | 8 };
+    if((s32 as i64) != -100000) { fail = fail | 8 };
+    if((u32v as i64) != 3000000000) { fail = fail | 8 };
+
+    // Bit 4: f64 NaN comparisons & -0.0 == 0.0
+    let z = 0.0;
+    let nan = z / z;
+    let nz = -0.0;
+    if(nan == nan) { fail = fail | 16 };
+    if(nan != nan) { () } else { fail = fail | 16 };
+    if(nan < 1.0 or { nan > 1.0 } or { nan <= 1.0 } or { nan >= 1.0 }) { fail = fail | 16 };
+    if(nz == z) { () } else { fail = fail | 16 };
+
+    fail
+}

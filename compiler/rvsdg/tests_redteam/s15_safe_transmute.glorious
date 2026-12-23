@@ -1,0 +1,7 @@
+// Soundness test s15: Calling `transmute` in 100% safe code (MUST FAIL E0401!)
+use std::intrinsics::{transmute};
+
+fn main() -> () / Console {
+    let p: &i64 = transmute(42i64);
+    println((*p).to_string())
+}

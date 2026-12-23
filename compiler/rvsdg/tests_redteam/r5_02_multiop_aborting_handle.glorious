@@ -1,0 +1,30 @@
+// Round 5 - r5_02: Multi-operation aborting effect handler (3 aborting ops: op0, op1, op2)
+// Catches hardcoded arm-0 dispatch in NK_HANDLE (emit_native.glorious)!
+effect TriAbort {
+    [0, 1] fail_a(x: i64) -> !
+    [0, 1] fail_b(x: i64, y: i64) -> !
+    [0, 1] fail_c(x: i64) -> !
+}
+
+fn run_case(which: i64) -> i64 {
+    handle ({
+        if(which == 0) { fail_a(7) }
+        else if(which == 1) { fail_b(10, 25) }
+        else if(which == 2) { fail_c(9) }
+        else { 1000 }
+    }) {
+        r => r,
+        fail_a(x, _k) => x + 100,
+        fail_b(x, y, _k) => x * 10 + y + 200,
+        fail_c(x, _k) => x * 3 + 300
+    }
+}
+
+fn main() -> () / Console {
+    // Expected: 107,325,327,1000
+    println(String::from("tri_abort=")
+        + run_case(0).to_string().as_str() + ","
+        + run_case(1).to_string().as_str() + ","
+        + run_case(2).to_string().as_str() + ","
+        + run_case(3).to_string().as_str())
+}

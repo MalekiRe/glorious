@@ -1,0 +1,18 @@
+// Isolated test: Option<()> method and trait dispatch (ty_impl_key returns "Bool"!)
+trait Tag {
+    fn tag(&Self) -> i64
+}
+impl Tag for Bool {
+    fn tag(self: &Bool) -> i64 { 100 }
+}
+impl<T> Tag for Option<T> {
+    fn tag(self: &Option<T>) -> i64 { 200 }
+}
+
+fn main() -> () / Console {
+    let o1: Option<()> = Some(());
+    let o2: Option<()> = None;
+    println(String::from("opt_unit_is_some=") + (if(o1.is_some()) { "true" } else { "false" }));
+    println(String::from("opt_unit_none_is_some=") + (if(o2.is_some()) { "true" } else { "false" }));
+    println(String::from("opt_unit_tag=") + o1.tag().to_string().as_str())
+}

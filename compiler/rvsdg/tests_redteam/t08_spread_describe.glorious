@@ -1,0 +1,58 @@
+// Red-team test: with_spread_ref / with_spread & describe()
+use std::vec::{Vec};
+use std::reflect::{describe, Described};
+
+struct Pt { pub x: i8, pub y: u8, pub ch: char, pub fl: f32 }
+struct Wrap { pub pt: Pt, pub opt: Option<i64>, pub arr: [u8; 3], pub v: Vec<i64> }
+
+fn show_desc(d: &Described) -> String {
+    match(d) {
+        Described::NoValue => String::from("Null"),
+        Described::FlagValue(b) => if(*b) { String::from("Bool(true)") } else { String::from("Bool(false)") },
+        Described::WholeValue(n) => String::from("Int(") + n.to_string().as_str() + ")",
+        Described::FloatValue(f) => String::from("Float(") + (*f as i64).to_string().as_str() + ")",
+        Described::CharValue(c) => String::from("Char(") + (*c as i64).to_string().as_str() + ")",
+        Described::TextValue(s) => String::from("Str(") + s.as_str() + ")",
+        Described::StructValue(nm, fs) =>
+            let mut out = String::from(nm) + "{";
+            for(0..fs.len()) { i =>
+                if(i > 0) { out.push_str(",") };
+                out.push_str(fs[i].0); out.push_str(":");
+                out.push_str(show_desc(&fs[i].1).as_str())
+            };
+            out.push_str("}"); out,
+        Described::ListValue(xs) =>
+            let mut out = String::from("[");
+            for(0..xs.len()) { i =>
+                if(i > 0) { out.push_str(",") };
+                out.push_str(show_desc(&xs[i]).as_str())
+            };
+            out.push_str("]"); out,
+        Described::OpaqueValue(nm) => String::from("Opaque(") + nm + ")"
+    }
+}
+
+fn main() -> () / Console {
+    let t1 = (42i64,);
+    let r1 = with_spread_ref(&t1, fn(h: &i64, _t: &()) -> i64 { *h });
+    println(String::from("spread1=") + r1.to_string().as_str());
+
+    let t2 = (10i64, String::from("two"));
+    let r2 = with_spread_ref(&t2, fn(h: &i64, t: &(String,)) -> i64 { *h + (t.0.len() as i64) });
+    println(String::from("spread2=") + r2.to_string().as_str());
+
+    let t4 = (String::from("a"), 2i64, (3i64, 4i64), 5i64);
+    let r4 = with_spread_ref(&t4, fn(h: &String, t: &(i64, (i64, i64), i64)) -> i64 {
+        (h.len() as i64) + t.0 + t.1.0 + t.1.1 + t.2
+    });
+    println(String::from("spread4=") + r4.to_string().as_str());
+
+    let w = Wrap {
+        pt: Pt { x: -5i8, y: 200u8, ch: 'A', fl: 7.0f32 },
+        opt: Some(99),
+        arr: [1u8, 2u8, 3u8],
+        v: Vec::from_array([10, 20])
+    };
+    let d = describe(&w);
+    println(String::from("desc=") + show_desc(&d).as_str())
+}

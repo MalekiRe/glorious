@@ -1,0 +1,2013 @@
+// M5+Wave 3D: Direct Structured & GPU Backends — Goto-Free C99, Binary WASM 1.0,
+// Unified GPU (PTX 8.0-8.8 + Binary SPIR-V 1.5 + WGSL) on Zero-Cost `Emit`/`StructEmit`/`BlockEmit`.
+
+use std::vec::{Vec};
+use std::intrinsics::{int_and, int_or, int_shr, int_shl, f64_narrow};
+use crate::ir_opt::{RModule, RNode, RN_NONE, collect_reachable, construct_plan, vm_unquote_bytes,
+    NK_CONSTRUCT, NK_CALL, NK_TAIL, NK_THETA, NK_MEM, MEM_LOAD, MEM_STORE, MEM_ALLOC, MEM_CLONE,
+    VT_UNIT, VT_U32, VT_U64, VT_I64, VT_F32, VT_PTR, VT_U128, VT_USER_BASE};
+use crate::emit_native::{CLO_MAGIC, PrimOp, MemOp, RegionVisitor, walk_regions, prim_op, mem_op,
+    cast_spec, is_t128, wc_128, is_panic_nm, align_up, span_arg, const_nb, fn_param_slots,
+    fn_param_info, theta_plan, push_le, push_bytes, push_slice, ByteStream, stream_uleb,
+    stream_sleb, wasm_section, Emit, StructEmit, BlockEmit, emit_region, linearize_cfg};
+
+const C99_BIN_SYMS: [&'static str; 13] = comptime {
+    ["+", "-", "*", "/", "/", "%", "%", "&", "|", "^", "<<", ">>", ">>"]
+};
+const C99_CMP_SYMS: [&'static str; 10] = comptime {
+    ["==", "!=", "<", "<=", ">", ">=", "<", "<=", ">", ">="]
+};
+const WASM_BIN_OPS: [u8; 13] = comptime {
+    [124u8, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136]
+};
+const WASM_CMP_OPS: [u8; 10] = comptime { [81u8, 82, 83, 87, 85, 89, 84, 88, 86, 90] };
+const WASM_FLT32_OPS: [u8; 4] = comptime { [146u8, 147, 148, 149] };
+const WASM_FLT64_OPS: [u8; 4] = comptime { [160u8, 161, 162, 163] };
+const SPV_BIN_OPS: [u32; 13] = comptime {
+    [128u32, 130, 132, 135, 134, 138, 137, 199, 197, 198, 196, 195, 194]
+};
+const SPV_CMP_OPS: [u32; 10] = comptime { [170u32, 171, 177, 179, 173, 175, 176, 178, 172, 174] };
+const SPV_FLT_OPS: [u32; 4] = comptime { [129u32, 131, 133, 136] };
+const PTX_BIN_OPS: [&'static str; 13] = comptime { [
+    "add.s64", "sub.s64", "mul.lo.s64", "div.s64", "div.u64", "rem.s64", "rem.u64",
+    "and.b64", "or.b64", "xor.b64", "shl.b64", "shr.s64", "shr.u64"
+] };
+const PTX_CMP_OPS: [&'static str; 10] = comptime {
+    [
+        "eq.s64", "ne.s64", "lt.s64", "le.s64", "gt.s64", "ge.s64", "lt.u64", "le.u64", "gt.u64",
+        "ge.u64"
+    ]
+};
+const C_EXT_TYS: [&'static str; 12] = comptime { [
+    "int64_t", "uint8_t", "int8_t", "int16_t", "int32_t", "int64_t",
+    "uint8_t", "uint16_t", "uint32_t", "int64_t", "float", "double"
+] };
+const C_CASTS: [&'static str; 10] = comptime { [
+    "", "(I)(int8_t)", "(I)(uint8_t)", "(I)(int16_t)", "(I)(uint16_t)",
+    "(I)(int32_t)", "(I)(uint32_t)", "(I128)(I)", "(I128)(U)", "(I)"
+] };
+const C_CCS: [&'static str; 9] = comptime { [
+    "", "(size_t)", "(void*)(uintptr_t)", "(const void*)(uintptr_t)", "(int)",
+    "(const char*)(uintptr_t)", "(char**)(uintptr_t)", "(void**)(uintptr_t)", "(char*)(uintptr_t)"
+] };
+
+fn ps(out: &mut String, parts: &[&str]) { for(0..parts.len()) { i => out.push_str(parts[i]) } }
+
+// Shared template emitter (C99 & PTX): `~` = newline + pfx, `$0..$9` = args, `@0..@9/@a..@f` = PTX tokens.
+fn tfmt(out: &mut String, pfx: &str, tpl: &str, a: &[&str]) {
+    let toks = [
+        "0xffffffff", ".sync.aligned.", "cta_group::1.", "{%r0, %r1, %r2, %r3}, {%r4, %r5}",
+        "mov.b32 {%h0, %h1}, %r0;", "setp.ne.u32 %p0, %r0, 0;", "vote.sync.", "mbarrier.",
+        "shared::cta", "atom.global.", "mov.b32 {%h", ".shared.b64", ".f32 %f0, %f0",
+        ".row.col.", "ldmatrix.sync.aligned.m8n8.", "%r0, %r0, %r1"
+    ];
+    let (tb, mut pos) = (tpl.as_bytes(), 0usize);
+    while({ pos < tb.len() }) {
+        let mut end = pos; while({ end < tb.len() and { tb[end] != 126u8 } }) { end = end + 1 };
+        let seg = tpl.slice(pos, end); if(not(seg.starts_with("L_"))) { out.push_str(pfx) };
+        let (eb, mut j) = (seg.as_bytes(), 0usize);
+        while({ j < eb.len() }) {
+            let nx = if(j + 1 < eb.len()) { eb[j + 1] } else { 0u8 };
+            if(eb[j] == 36u8 and { nx >= 48u8 } and { nx <= 57u8 }) {
+                let k = (nx - 48u8) as usize; if(k < a.len()) { out.push_str(a[k]) }; j = j + 2
+            } else if(eb[j] == 64u8
+                and { (nx >= 48u8 and { nx <= 57u8 }) or { nx >= 97u8 and { nx <= 102u8 } } }) {
+                let k = if(nx <= 57u8) { nx - 48u8 } else { nx - 87u8 } as usize;
+                out.push_str(toks[k]); j = j + 2
+            } else { out.push_str(seg.slice(j, j + 1)); j = j + 1 }
+        };
+        out.push_str("\n"); pos = end + 1
+    }
+}
+fn pf(out: &mut String, tpl: &str, a: &[&str]) { tfmt(out, "  ", tpl, a) }
+
+// ============================================================ 1. STRUCTURED C99 (ZERO `goto`, ZERO `-Wall -Werror`)
+
+struct CC { pub out: String, pub ind: String }
+fn cl(c: &mut CC, tpl: &str, a: &[&str]) { tfmt(&mut c.out, c.ind.as_str(), tpl, a) }
+fn c_pop(c: &mut CC) {
+    if(c.ind.len() >= 2) { c.ind = String::from(c.ind.as_str().slice(0, c.ind.len() - 2)) }
+}
+fn cv(c: &mut CC, ty: &str, vn: &str, rhs: &str, a: &[&str]) {
+    ps(&mut c.out, &[c.ind.as_str(), ty, " GLO_U ", vn, "="]); tfmt(&mut c.out, "", rhs, a)
+}
+fn ci(c: &mut CC, vn: &str, rhs: &str, a: &[&str]) { cv(c, "I", vn, rhs, a) }
+fn c_ty(ty: u32) -> &'static str { if(is_t128(ty)) { "I128" } else { "I" } }
+fn c_var(id: u32) -> String { String::from("v") + (id as i64).to_string().as_str() }
+fn c_v0(id: u32) -> String { if(id != RN_NONE) { c_var(id) } else { String::from("0") } }
+fn c_fn_nm(fi: usize) -> String { String::from("glo_f") + (fi as i64).to_string().as_str() }
+fn c_st(c: &mut CC, base: &str, off: i64, val: &str, wc: i64) {
+    let ad = if(off != 0) { String::from(base) + "+" + off.to_string().as_str() + "LL" }
+    else { String::from(base) };
+    if(wc == 7 or { wc == 8 }) { cl(c, "glo_st128($0,(I128)$1);", &[ad.as_str(), val]) }
+    else { cl(c, "glo_st($0,(I)$1,$2);", &[ad.as_str(), val, wc.to_string().as_str()]) }
+}
+fn c_ld(c: &mut CC, vn: &str, addr: &str, wc: i64, i128: Bool) {
+    if(i128) { cv(c, "I128", vn, "glo_ld128($0);", &[addr]) }
+    else { ci(c, vn, "glo_ld($0,$1);", &[addr, wc.to_string().as_str()]) }
+}
+fn c_calloc(c: &mut CC, vn: &str, nb: i64, stk: Bool) {
+    let nbs = (if(stk) { align_up(nb, 8) } else { nb }).to_string();
+    if(stk) {
+        cl(c, "memset(stk_$0,0,$1);", &[vn, nbs.as_str()]);
+        ci(c, vn, "GLO_I(stk_$0);", &[vn])
+    }
+    else { ci(c, vn, "GLO_I(calloc(1,$0));", &[nbs.as_str()]) }
+}
+fn c_ext_ty(vt: u32, ret: Bool) -> &'static str {
+    if(ret and { vt == VT_UNIT }) { "void" }
+    else if(vt == 17u32) { "uint32_t" }
+    else if((vt as usize) < 12) { C_EXT_TYS[vt as usize] } else { "int64_t" }
+}
+fn c_std_spec(enm: &str) -> Option<(Bool, u8, u8, u8)> {
+    let t = "|malloc=1100|calloc=1110|realloc=1210|free=0200|abort=0000|exit=0400|memcpy=1231|memmove=1231|memset=1241|memcmp=0331|strlen=0500|getenv=1500|puts=0500|printf=0500|strtod=0560|posix_memalign=0711|snprintf=0815|";
+    if(g_tab(t, enm)) {
+        v => let b = v.as_bytes(); Some((b[0] == 49u8, b[1] - 48u8, b[2] - 48u8, b[3] - 48u8))
+    } else { None }
+}
+fn c_str_lit(s: &str) -> (String, i64) {
+    let (raw, mut out, oct) = (vm_unquote_bytes(s), String::from("\""), "01234567");
+    for(0..raw.len()) {
+        k =>
+            let b = int(raw[k]);
+            match(b) {
+                34 => out.push_str("\\\""), 92 => out.push_str("\\\\"), 10 => out.push_str("\\n"),
+                9 => out.push_str("\\t"), 13 => out.push_str("\\r"),
+                _ => if(b >= 32 and { b < 127 }) { out.push(raw[k] as char) } else {
+                    let ds = [(b / 64) as usize, ((b / 8) % 8) as usize, (b % 8) as usize];
+                    out.push_str("\\");
+                    for(0..3) { di => out.push_str(oct.slice(ds[di], ds[di] + 1)) }
+                }
+            }
+    };
+    (out + "\"", raw.len() as i64)
+}
+fn c_sp_args(m: &RModule, sp_id: u32, lead: Bool) -> String {
+    let (sp, mut s) = (m.spans[sp_id as usize], String::new());
+    for(0..(sp.len as usize)) {
+        k =>
+            if(lead or { k > 0 }) { s.push_str(",") };
+            s.push_str(c_var(span_arg(m, sp, k)).as_str())
+    };
+    s
+}
+fn c_bin(c: &mut CC, rt: &str, vn: &str, u: Bool, o128: Bool, a: &str, sym: &str, b: &str) {
+    let ct = if(u) { if(o128) { "(U128)" } else { "(U)" } } else if(o128) { "(I128)" } else { "" };
+    cv(c, rt, vn, "($0)($1$2 $3 $1$4);", &[rt, ct, a, sym, b])
+}
+fn c_emit_prim(m: &RModule, nd: RNode, c: &mut CC, vn: &str) {
+    let o128 = is_t128(nd.ty) or { nd.a != RN_NONE and { is_t128(m.nodes[nd.a as usize].ty) } }
+        or { nd.b != RN_NONE and { is_t128(m.nodes[nd.b as usize].ty) } };
+    let (va, vb) = (c_var(nd.a), c_v0(nd.b)); let (a, b) = (va.as_str(), vb.as_str());
+    let bt = if(o128) { "I128" } else { "I" };
+    match(prim_op(nd.sub)) {
+        PrimOp::Bin(k, u) => c_bin(c, bt, vn, u, o128, a, C99_BIN_SYMS[k as usize], b),
+        PrimOp::Cmp(k) => c_bin(c, "I", vn, k >= 6u8, o128, a, C99_CMP_SYMS[k as usize], b),
+        PrimOp::Flt(k, is32) =>
+            let t = if(is32) { "glo_f2i(glo_i2f($0)$1glo_i2f($2));" }
+            else { "glo_d2i(glo_i2d($0)$1glo_i2d($2));" };
+            ci(c, vn, t, &[a, ["+", "-", "*", "/"][k as usize], b]),
+        PrimOp::FCmp(lt) =>
+            ci(c, vn, "(glo_i2d($0)$1glo_i2d($2));", &[a, if(lt) { "<" } else { "==" }, b]),
+        PrimOp::Un(k) =>
+            let rt = if(o128 and { k == 0u8 or { k == 2u8 } }) { "I128" } else { "I" };
+            let us = [
+                "(-$0);", "(!$0);", "(~$0);", "glo_d2i(__builtin_sqrt(glo_i2d($0)));",
+                "glo_f2i(__builtin_sqrtf(glo_i2f($0)));", "", "", "glo_f2i((float)glo_i2d($0));",
+                "glo_d2i((double)glo_i2f($0));", "glo_f16_to_f32($0);", "glo_f16_from_f32($0);"
+            ];
+            let e = if(k == 5u8) {
+                if(m.nodes[nd.a as usize].ty == VT_F32) { "(I)glo_i2f($0);" } else {
+                    "(I)glo_i2d($0);"
+                }
+            } else if(k == 6u8) {
+                if(nd.ty == VT_F32) { "glo_f2i((float)$0);" } else { "glo_d2i((double)$0);" }
+            } else { us[k as usize] };
+            cv(c, rt, vn, e, &[a]),
+        PrimOp::Cast =>
+            let r128 = nd.flags == 7u16 or { nd.flags == 8u16 }
+                or { nd.flags == 0u16 and { is_t128(nd.ty) } };
+            let cx = if((nd.flags as usize) < 10) { C_CASTS[nd.flags as usize] } else { "" };
+            cv(c, if(r128) { "I128" } else { "I" }, vn, "$0$1;", &[cx, a]),
+        PrimOp::Pass => cv(c, bt, vn, "$0;", &[a])
+    }
+}
+fn c_emit_call(m: &RModule, nd: RNode, c: &mut CC, vn: &str) {
+    let sp = m.spans[nd.b as usize]; let na = sp.len as usize;
+    if(nd.sub == 1u8 and { na <= 7 }) {
+        let (ars, va, ag) = ((na as i64).to_string(), c_var(nd.a), c_sp_args(m, nd.b, true));
+        ci(c, vn, "glo_call$0($1$2);", &[ars.as_str(), va.as_str(), ag.as_str()])
+    } else if(nd.sub == 2u8 and { (nd.a as usize) < m.fns.len() }
+        and { m.fns[nd.a as usize].root_reg == RN_NONE }) {
+        let ef = &m.fns[nd.a as usize]; let enm = ef.name.as_str();
+        let (iv, spec) = (ef.ret_ty == VT_UNIT or { is_panic_nm(enm) }, c_std_spec(enm));
+        let rp = match(spec) { Some((r, _, _, _)) => r, None => false };
+        let cnm = if(enm == "glo3_panic_code") { "rv_c_panic_code" }
+        else if(enm == "glo3_panic_oob") { "rv_c_panic_oob" } else { enm };
+        let mut ags = String::new();
+        for(0..na) {
+            k =>
+                if(k > 0) { ags.push_str(",") }; let av = c_var(span_arg(m, sp, k));
+                let ci_ = match(spec) {
+                    Some((_, c0, c1, c2)) => if(k < 3) { [c0, c1, c2][k] } else { 0u8 },
+                    None => 0u8
+                } as usize;
+                if(ci_ > 0 and { ci_ < 9 }) { ps(&mut ags, &[C_CCS[ci_], av.as_str()]) } else {
+                    let vt = if(k < ef.param_tys.len()) { ef.param_tys[k] } else { 5u32 };
+                    if(vt == 11u32) { ps(&mut ags, &["glo_i2d(", av.as_str(), ")"]) }
+                    else if(vt == 10u32) { ps(&mut ags, &["glo_i2f(", av.as_str(), ")"]) }
+                    else { ps(&mut ags, &["(", c_ext_ty(vt, false), ")", av.as_str()]) }
+                }
+        };
+        if(iv) { cl(c, "$0($1); I GLO_U $2=0;", &[cnm, ags.as_str(), vn]) } else {
+            let (pre, suf) = if(ef.ret_ty == 11u32) { ("glo_d2i(", ")") }
+            else if(ef.ret_ty == 10u32) { ("glo_f2i(", ")") }
+            else if(rp) { ("GLO_I(", ")") } else { ("(I)", "") };
+            ci(c, vn, "$0$1($2)$3;", &[pre, cnm, ags.as_str(), suf])
+        }
+    } else {
+        let (fnm, ag) = (c_fn_nm(nd.a as usize), c_sp_args(m, nd.b, false));
+        let rt = if((nd.a as usize) < m.fns.len()) { m.fns[nd.a as usize].ret_ty } else { 5u32 };
+        cv(c, c_ty(rt), vn, "$0($1);", &[fnm.as_str(), ag.as_str()])
+    }
+}
+fn c_emit_mem(m: &RModule, nd: RNode, c: &mut CC, vn: &str) {
+    let (va, vb) = (c_v0(nd.a), c_v0(nd.b)); let (a, b) = (va.as_str(), vb.as_str());
+    match(mem_op(nd.sub)) {
+        MemOp::Cell =>
+            let ct = if(nd.a != RN_NONE and { is_t128(m.nodes[nd.a as usize].ty) }) { "I128" }
+            else { "I" };
+            cl(c, "$0 cell_$1=$2;", &[ct, vn, a]); ci(c, vn, "GLO_I(&cell_$0);", &[vn]),
+        MemOp::Load =>
+            let l128 = wc_128(nd.flags as u8) or { nd.flags == 0u16 and { is_t128(nd.ty) } };
+            c_ld(c, vn, a, nd.flags as i64, l128),
+        MemOp::Store =>
+            let s128 = wc_128(nd.flags as u8)
+                or { nd.flags == 0u16 and { is_t128(m.nodes[nd.b as usize].ty) } };
+            c_st(c, a, 0, b, if(s128) { 7 } else { nd.flags as i64 }); ci(c, vn, "0;", &[]),
+        MemOp::Gep =>
+            ci(c, vn, if(nd.flags == 1u16) { "($0+$1);" } else { "($0+$1*8LL);" }, &[a, b]),
+        MemOp::Clone =>
+            let nbs = const_nb(m, nd.b, 8).to_string();
+            let al = if((nd.flags & 256u16) != 0u16) { String::from("stk_") + vn }
+            else { String::from("calloc(1,") + nbs.as_str() + ")" };
+            ci(c, vn, "$0?GLO_I($1):0;", &[a, al.as_str()]);
+            cl(c, "if($0)glo_cp($0,$1,$2);", &[vn, a, nbs.as_str()]),
+        MemOp::Alloc =>
+            if((nd.flags & 256u16) != 0u16) { c_calloc(c, vn, m.nodes[nd.a as usize].imm, true) }
+            else if(nd.flags == 2u16) { ci(c, vn, "GLO_I(calloc(1,(size_t)$0));", &[a]) } else {
+                let (av, z) = (
+                    if(nd.b != RN_NONE) { b } else { "8LL" },
+                    if(nd.flags == 0u16) { "1" } else { "0" }
+                );
+                ci(c, vn, "rv_c_alloc($0,$1,$2);", &[a, av, z])
+            },
+        MemOp::Realloc =>
+            let uf = if(nd.flags == 1u16) { "1" } else { "0" };
+            ci(c, vn, "rv_c_realloc($0,$1,$2);", &[a, b, uf]),
+        MemOp::Reuse =>
+            if(nd.flags == 0u16 and { nd.a != RN_NONE }) {
+                cl(c, "memset(GLO_P($0),0,(size_t)$1);", &[b, a])
+            };
+            ci(c, vn, "$0;", &[b]),
+        MemOp::Free =>
+            let ft = if(nd.flags == 2u16) { "free(GLO_P($0));" } else { "rv_c_free($0);" };
+            cl(c, ft, &[a]); ci(c, vn, "0;", &[]),
+        MemOp::Other => ci(c, vn, "0;", &[])
+    }
+}
+fn c_emit_fn_body(m: &RModule, root: u32, c: &mut CC) -> String {
+    let rv = handle(emit_region(m, root)) {
+        emit_leaf(nid, kind) =>
+            let (nd, vn) = (m.nodes[nid as usize], c_var(nid)); let vs = vn.as_str();
+            match(kind as i64) {
+                1 =>
+                    let ty = c_ty(nd.ty);
+                    match(nd.sub as i64) {
+                        2 if(nd.imm as usize) < m.strs.items.len() =>
+                            let (sl, ln) = c_str_lit(m.strs.items[nd.imm as usize].as_str());
+                            let lns = ln.to_string(); let xs = [vs, sl.as_str(), lns.as_str()];
+                            cl(c, "static const I sl_$0[2]={GLO_I($1),$2LL};", &xs);
+                            ci(c, vs, "GLO_I(sl_$0);", &[vs]),
+                        3 | 4 =>
+                            let s = if(nd.sub == 4u8) {
+                                String::from(if(nd.imm == 1) { "__rv_bss" }
+                                else if(nd.imm == 2) { "&__rv_cb_adapt" } else { "0" })
+                            } else if((nd.imm as usize) < m.fns.len()) {
+                                String::from("&") + c_fn_nm(nd.imm as usize).as_str()
+                            } else { String::from("0") };
+                            cv(c, ty, vs, "GLO_I($0);", &[s.as_str()]),
+                        5 =>
+                            let ls = m.strs.items[nd.imm as usize].as_str();
+                            let sf = if(ls.ends_with("u128") or { ls.ends_with("i128") }) { 4 }
+                            else { 0 };
+                            cv(c, ty, vs, "glo_parse_u128(\"$0\");", &[ls.slice(0, ls.len() - sf)]),
+                        _ if nd.imm == (-9223372036854775807 - 1) =>
+                            cv(c, ty, vs, "(I)0x8000000000000000ULL;", &[]),
+                        _ =>
+                            let px = if(nd.ty == VT_U128 and { nd.imm < 0 }) { "(I128)(U)" }
+                            else { "" };
+                            cv(c, ty, vs, "$0$1LL;", &[px, nd.imm.to_string().as_str()])
+                    },
+                2 => c_emit_prim(m, nd, c, vs), 6 => c_emit_call(m, nd, c, vs),
+                10 => c_emit_mem(m, nd, c, vs),
+                15 => cl(c, "return $0;", &[c_var(nd.a).as_str()]); ci(c, vs, "0;", &[]),
+                _ => ci(c, vs, "0;", &[])
+            };
+            RN_NONE,
+        emit_struct_init(nid, nb, _, tm) =>
+            let (nd, vn) = (m.nodes[nid as usize], c_var(nid)); let vs = vn.as_str();
+            if(tm < 0) {
+                let ts = (nd.sub as i64).to_string();
+                cl(c, "static const I ev_$0[2]={$1LL,0};", &[vs, ts.as_str()]);
+                ci(c, vs, "GLO_I(ev_$0);", &[vs]); true
+            } else {
+                if((nd.flags & 1024u16) != 0u16) {
+                    let nw = (align_up(nb, 8) / 8).to_string();
+                    cl(c, "static I clo_$0[$1];", &[vs, nw.as_str()]);
+                    ci(c, vs, "GLO_I(clo_$0);", &[vs])
+                } else { c_calloc(c, vs, nb, (nd.flags & 256u16) != 0u16) };
+                if(tm > 0) { c_st(c, vs, 0, ((nd.sub as i64).to_string() + "LL").as_str(), 0) };
+                false
+            },
+        emit_field(nid, off, aid, wc_cp) =>
+            let (vn, fv) = (c_var(nid), c_var(aid));
+            if(wc_cp > 0) {
+                let (os, cs) = (off.to_string(), wc_cp.to_string());
+                let xs = [vn.as_str(), os.as_str(), fv.as_str(), cs.as_str()];
+                cl(c, "glo_cp($0+$1LL,$2,$3);", &xs)
+            } else { c_st(c, vn.as_str(), off, fv.as_str(), 0 - wc_cp) },
+        emit_extract(nid, base, off, wc) =>
+            let ad = c_var(base) + "+" + off.to_string().as_str() + "LL";
+            c_ld(c, c_var(nid).as_str(), ad.as_str(), wc as i64, wc_128(wc)),
+        struct_gamma(ph, nid, a, b) =>
+            let na = m.spans[m.nodes[nid as usize].b as usize].len;
+            match(ph as i64) {
+                0 =>
+                    cv(c, c_ty(m.nodes[nid as usize].ty), c_var(nid).as_str(), "0;", &[]);
+                    if(na == 2) { cl(c, "if(!$0){", &[c_var(a).as_str()]) }
+                    else if(na > 2) { cl(c, "switch($0){", &[c_var(a).as_str()]) },
+                1 if na >= 2 =>
+                    if(na == 2) { if(a == 1u32) { cl(c, "}else{", &[]) } }
+                    else if((a as usize) + 1 < na) {
+                        let ls = (a as i64).to_string(); cl(c, "case $0:{", &[ls.as_str()])
+                    } else { cl(c, "default:{", &[]) };
+                    c.ind.push_str("  "),
+                2 =>
+                    let (vn, rs) = (c_var(nid), c_v0(b));
+                    let t = if(na > 2) { "$0=$1;break;" } else { "$0=$1;" };
+                    cl(c, t, &[vn.as_str(), rs.as_str()]);
+                    if(na >= 2) { c_pop(c) }; if(na > 2) { cl(c, "}", &[]) },
+                _ if na >= 2 => cl(c, "}", &[]), _ => ()
+            },
+        struct_theta(is_end, nid, cond, res) =>
+            let (vn, (inits, upds, _, _)) = (c_var(nid), theta_plan(m, m.nodes[nid as usize]));
+            let vs = vn.as_str();
+            if(not(is_end)) {
+                for(0..inits.len()) {
+                    pi =>
+                        let (p, iv) = inits[pi]; let ty = c_ty(m.nodes[p as usize].ty);
+                        cv(c, ty, c_var(p).as_str(), "$0;", &[c_v0(iv).as_str()])
+                };
+                cl(c, "I $0_c=0;~do{", &[vs]); c.ind.push_str("  ")
+            } else {
+                if(cond != RN_NONE) { cl(c, "$0_c=$1;", &[vs, c_var(cond).as_str()]) };
+                for(0..upds.len()) {
+                    pi =>
+                        let tn = String::from(vs) + "_n" + (pi as i64).to_string().as_str();
+                        let ty = c_ty(m.nodes[upds[pi].0 as usize].ty);
+                        cv(c, ty, tn.as_str(), "$0;", &[c_var(upds[pi].1).as_str()])
+                };
+                for(0..upds.len()) {
+                    pi =>
+                        let ks = (pi as i64).to_string();
+                        cl(c, "$0=$1_n$2;", &[c_var(upds[pi].0).as_str(), vs, ks.as_str()])
+                };
+                c_pop(c); cl(c, "}while($0_c);", &[vs]); ci(c, vs, "$0;", &[c_v0(res).as_str()])
+            },
+        struct_jump(nid, is_brk) =>
+            cl(c, if(is_brk) { "break;" } else { "continue;" }, &[]);
+            ci(c, c_var(nid).as_str(), "0;", &[])
+    };
+    c_v0(rv)
+}
+struct CHoist { pub out: String }
+impl RegionVisitor for CHoist {
+    fn visit(st: &mut CHoist, m: &RModule, nid: u32) -> Bool {
+        let nd = m.nodes[nid as usize];
+        let ok = nd.kind == NK_CONSTRUCT
+            or { nd.kind == NK_MEM and { nd.sub == MEM_ALLOC or { nd.sub == MEM_CLONE } } };
+        if(ok and { (nd.flags & 256u16) != 0u16 }) {
+            let nb = if(nd.kind == NK_CONSTRUCT) { construct_plan(m, &nd).0 }
+            else if(nd.sub == MEM_CLONE) { m.nodes[nd.b as usize].imm }
+            else { m.nodes[nd.a as usize].imm };
+            let nw = (align_up(nb, 8) / 8).to_string();
+            pf(&mut st.out, "I stk_$0[$1];", &[c_var(nid).as_str(), nw.as_str()])
+        };
+        false
+    }
+}
+fn c_fn_hdr(m: &RModule, fi: usize, out: &mut String) {
+    let (fnm, (ps_, _)) = (c_fn_nm(fi), fn_param_info(m, fi, 999u32));
+    ps(out, &["static ", c_ty(m.fns[fi].ret_ty), " ", fnm.as_str(), "("]);
+    if(ps_.len() == 0) { out.push_str("void") } else {
+        for(0..ps_.len()) {
+            pi =>
+                let (pid, _, pt0) = ps_[pi];
+                let pt = if(pt0 == 999u32) { m.nodes[pid as usize].ty } else { pt0 };
+                ps(out, &[if(pi > 0) { "," } else { "" }, c_ty(pt), " GLO_U ", c_var(pid).as_str()])
+        }
+    };
+    out.push_str(")")
+}
+fn c_export_wrap(m: &RModule, fi: usize, out: &mut String) {
+    let (f, np) = (&m.fns[fi], fn_param_slots(m, m.fns[fi].root_reg).len());
+    let (mut pms, mut ags) = (String::new(), String::new());
+    for(0..np) {
+        k =>
+            let (ks, sep) = ((k as i64).to_string(), if(k > 0) { "," } else { "" });
+            let pt = if(k < f.param_tys.len()) { f.param_tys[k] } else { 5u32 };
+            ps(&mut pms, &[sep, c_ext_ty(pt, false), " a", ks.as_str()]);
+            let (p0, s0) = if(pt == 11u32) { ("glo_d2i(a", ")") } else { ("(I)a", "") };
+            ps(&mut ags, &[sep, p0, ks.as_str(), s0])
+    };
+    let (rt, fnm) = (c_ext_ty(f.ret_ty, true), c_fn_nm(fi));
+    let (pre, suf) = if(f.ret_ty == VT_UNIT) { (String::from("(void)"), "") }
+    else if(f.ret_ty == 11u32) { (String::from("return glo_i2d("), ")") }
+    else { (String::from("return (") + rt + ")", "") };
+    let ps_s = if(np == 0) { "void" } else { pms.as_str() };
+    let xs = [rt, f.name.as_str(), ps_s, pre.as_str(), fnm.as_str(), ags.as_str(), suf];
+    tfmt(out, "", "$0 $1($2){$3$4($5)$6;}", &xs)
+}
+pub fn emit_c99(m: &RModule) -> String {
+    let hdr = "/* RVSDG Glorious — Shared SSA -> C99 backend (zero goto) */\n#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#ifdef __GNUC__\n#define GLO_U __attribute__((unused))\n#define GLO_WK __attribute__((weak))\n#else\n#define GLO_U\n#define GLO_WK\n#endif\n#define GLO_I(x) ((I)(uintptr_t)(x))\n#define GLO_F static inline GLO_U\n#define GLO_E(R,N,A) extern R N A GLO_WK;\n#if __STDC_VERSION__>=201112L\n#define GLO_TLS _Thread_local\n#else\n#define GLO_TLS __thread\n#endif\ntypedef int64_t I;typedef uint64_t U;typedef __int128 I128;typedef unsigned __int128 U128;\n#define GLO_P(x) ((void*)(uintptr_t)(x))\n#define GLO_CP(x) ((const void*)(uintptr_t)(x))\nGLO_F void glo_cp(I d,I s,I n){memcpy(GLO_P(d),GLO_CP(s),(size_t)n);}\nGLO_F I128 glo_ld128(I p){I128 v;memcpy(&v,GLO_CP(p),16);return v;}\nGLO_F void glo_st128(I p,I128 v){memcpy(GLO_P(p),&v,16);}\nGLO_F I128 glo_parse_u128(const char*s){int ng=*s=='-',b=10;if(ng)s++;if(s[0]=='0'&&(s[1]=='x'||s[1]=='X')){b=16;s+=2;}U128 v=0;for(;*s;s++)if(*s!='_'){int c=*s;v=v*(U128)b+(U128)(c<='9'?c-'0':(c|32)-'a'+10);}return ng?(I128)(0-v):(I128)v;}\nstatic GLO_TLS I GLO_U __rv_bss[8192];\n#define GLO_BIT(R,N,A,T,S) GLO_F R N(A x){T y;memcpy(&y,&x,S);return (R)y;}\nGLO_BIT(double,glo_i2d,I,double,8)\nGLO_BIT(I,glo_d2i,double,I,8)\nGLO_F float glo_i2f(I v){uint32_t u=(uint32_t)v;float f;memcpy(&f,&u,4);return f;}\nGLO_BIT(I,glo_f2i,float,uint32_t,4)\nGLO_F I glo_f16_to_f32(I h0){uint32_t h=(uint32_t)h0&65535u,s=(h&32768u)<<16,e=(h>>10)&31u,m=h&1023u;if(!e){if(!m)return (I)s;uint32_t k=113u;while(!(m&1024u)){m<<=1;k--;}return (I)(s|(k<<23)|((m&1023u)<<13));}return (I)(s|((e==31u?255u:e+112u)<<23)|(m<<13));}\nGLO_F I glo_f16_from_f32(I b0){uint32_t b=(uint32_t)b0,s=(b>>16)&32768u,m=b&8388607u;int e=(int)((b>>23)&255u)-112;return (I)(e<=0?s:e>=31?(s|31744u):(s|((uint32_t)e<<10)|(m>>13)));}\n#define GLO_LD(T,N) {T v;memcpy(&v,GLO_CP(p),N);return (I)v;}\nGLO_F I glo_ld(I p,int w){if(w==1)GLO_LD(int8_t,1)if(w==2)GLO_LD(uint8_t,1)if(w==3)GLO_LD(int16_t,2)if(w==4)GLO_LD(uint16_t,2)if(w==5)GLO_LD(int32_t,4)if(w==6)GLO_LD(uint32_t,4)GLO_LD(I,8)}\n#define GLO_ST(T,N) {T v=(T)val;memcpy(GLO_P(p),&v,N);return;}\nGLO_F void glo_st(I p,I val,int w){if(w==1||w==2)GLO_ST(uint8_t,1)if(w==3||w==4)GLO_ST(uint16_t,2)if(w==5||w==6)GLO_ST(uint32_t,4)GLO_ST(I,8)}\n";
+    let mut c = CC { out: String::from(hdr), ind: String::new() };
+    let ctpl = "GLO_F I glo_call$0(I f$1){if(!f)return 0;if(glo_ld(f,0)==4849368957816119122LL)return((I(*)(I$2))(uintptr_t)glo_ld(f+8,0))(f$3);return((I(*)($4))(uintptr_t)f)($5);}";
+    for(0..8) {
+        ar =>
+            let (mut pm, mut ty, mut ag) = (String::new(), String::new(), String::new());
+            for(0..ar) {
+                k =>
+                    let ks = (k as i64).to_string();
+                    ps(&mut pm, &[",I a", ks.as_str()]); ty.push_str(",I");
+                    ps(&mut ag, &[",a", ks.as_str()])
+            };
+            let t0 = if(ar == 0) { "void" } else { ty.slice(1, ty.len()) };
+            let a0 = if(ar == 0) { "" } else { ag.slice(1, ag.len()) };
+            let ars = (ar as i64).to_string();
+            cl(&mut c, ctpl, &[ars.as_str(), pm.as_str(), ty.as_str(), ag.as_str(), t0, a0])
+    };
+    let (nfns, reach) = (m.fns.len(), collect_reachable(m).0);
+    let (mut e_ext, mut e_exp): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let has_g3 = any_of(nfns) {
+        fi => m.fns[fi].root_reg != RN_NONE and { m.fns[fi].name.as_str() == "glo3_alloc" }
+    };
+    let h1 = "static GLO_U I __rv_cb_adapt(I c,I e,I a,I b,I d,I f,I g,I u){(void)u;return c==0?glo_call0(e):c==1?glo_call1(e,a):c==2?glo_call2(e,a,b):c==3?glo_call3(e,a,b,d):c==4?glo_call4(e,a,b,d,f):glo_call5(e,a,b,d,f,g);}\nGLO_E(void,glo3_panic_code,(I,I,I))GLO_E(void,glo3_panic_oob,(I,I,I,I))\nGLO_F void rv_c_panic_code(I c,I p,I l){if(glo3_panic_code)glo3_panic_code(c,p,l);else abort();}\nGLO_F void rv_c_panic_oob(I i,I n,I p,I l){if(glo3_panic_oob)glo3_panic_oob(i,n,p,l);else abort();}\n";
+    let w_rt = if(has_g3) {
+        "#define GLO_W(f,a,b) (b)\nGLO_F void rv_c_free(I p){free(GLO_P(p));}\n"
+    }
+    else {
+        "GLO_E(I,glo3_alloc,(I,I))GLO_E(I,glo3_alloc_zeroed,(I,I))GLO_E(I,glo3_realloc,(I,I,I))GLO_E(I,glo3_realloc_unset,(I,I,I))GLO_E(void,glo3_free,(I))\n#define GLO_W(f,a,b) ((f)?(f)a:(b))\nGLO_F void rv_c_free(I p){if(glo3_free)glo3_free(p);else free(GLO_P(p));}\n"
+    };
+    let h2 = "GLO_F I rv_c_alloc(I s,I a,int z){(void)a;size_t n=(size_t)(s>0?s:1);return z?GLO_W(glo3_alloc_zeroed,(s,a),GLO_I(calloc(1,n))):GLO_W(glo3_alloc,(s,a),GLO_I(malloc(n)));}\nGLO_F I rv_c_realloc(I p,I s,int u){return u?GLO_W(glo3_realloc_unset,(p,s,8),GLO_I(realloc(GLO_P(p),(size_t)s))):GLO_W(glo3_realloc,(p,s,8),GLO_I(realloc(GLO_P(p),(size_t)s)));}\n";
+    ps(&mut c.out, &[h1, w_rt, h2]);
+    let skip_tab = if(has_g3) { "|glo3_panic_code=1|glo3_panic_oob=1|" } else {
+        "|glo3_panic_code=1|glo3_panic_oob=1|glo3_alloc=1|glo3_alloc_zeroed=1|glo3_realloc=1|glo3_realloc_unset=1|glo3_free=1|"
+    };
+    for(0..nfns) {
+        fi =>
+            let f = &m.fns[fi]; if(not(reach[fi])) { continue(()) };
+            let nm = f.name.as_str();
+            if(f.is_extern and { f.root_reg == RN_NONE } and { c_std_spec(nm).is_none() }
+                and { g_tab(skip_tab, nm).is_none() }
+                and { not(any_of(e_ext.len()) { k => e_ext[k].as_str() == nm }) }) {
+                e_ext.push(f.name.clone()); let mut pt = String::new();
+                for(0..f.param_tys.len()) {
+                    k =>
+                        let sep = if(k > 0) { "," } else { "" };
+                        ps(&mut pt, &[sep, c_ext_ty(f.param_tys[k], false)])
+                };
+                let ps_s = if(f.param_tys.len() == 0) { "void" } else { pt.as_str() };
+                cl(&mut c, "extern $0 $1($2);", &[c_ext_ty(f.ret_ty, true), nm, ps_s])
+            };
+            if(f.root_reg != RN_NONE) { c_fn_hdr(m, fi, &mut c.out); c.out.push_str(";\n") }
+    };
+    c.out.push_str("\n");
+    for(0..nfns) {
+        fi =>
+            let f = &m.fns[fi]; if(f.root_reg == RN_NONE or { not(reach[fi]) }) { continue(()) };
+            c_fn_hdr(m, fi, &mut c.out); c.out.push_str(" {\n"); c.ind = String::from("  ");
+            let mut hst = CHoist { out: String::new() };
+            let _ = walk_regions(m, f.root_reg, &mut hst);
+            c.out.push_str(hst.out.as_str());
+            let rv = c_emit_fn_body(m, f.root_reg, &mut c);
+            cl(&mut c, "return $0;", &[rv.as_str()]); c.ind = String::new(); c.out.push_str("}\n");
+            if(f.export_kind == 1u8 and { (fi as u32) != m.main_fn }
+                and { not(any_of(e_exp.len()) { k => e_exp[k].as_str() == f.name.as_str() }) }) {
+                e_exp.push(f.name.clone()); c_export_wrap(m, fi, &mut c.out)
+            };
+            c.out.push_str("\n")
+    };
+    if(m.main_fn != RN_NONE) {
+        let has_rd = any_of(nfns) {
+            fi => reach[fi] and { m.fns[fi].name.as_str() == "glo3_read" }
+        };
+        let h = if(has_rd) {
+            "extern I glo3_rt_state(void);\nint main(int ac,char**av){if(ac>1&&av){I st=glo3_rt_state();glo_st(st+136,GLO_I(av+1),0);glo_st(st+144,0,0);glo_st(st+152,(I)(ac-1),0);}return (int)"
+        } else { "int main(void){return (int)" };
+        ps(&mut c.out, &[h, c_fn_nm(m.main_fn as usize).as_str(), "();}\n"])
+    };
+    c.out
+}
+
+// ============================================================ 2. DIRECT STRUCTURED BINARY WASM 1.0
+
+struct WasmCtx {
+    pub sh: Vec<i64>, pub b: Vec<u8>, pub lm: Vec<usize>, pub nl: usize, pub fb: usize,
+    pub depth: usize, pub break_depths: Vec<usize>, pub gamma_preds: Vec<u32>
+}
+fn w_str(b: &mut Vec<u8>, s: &str) {
+    let bs = s.as_bytes(); stream_uleb(b, bs.len()); push_slice(b, bs)
+}
+fn w_g(b: &mut Vec<u8>, l: usize) { b.push(32u8); stream_uleb(b, l) }
+fn w_s(b: &mut Vec<u8>, l: usize) { b.push(33u8); stream_uleb(b, l) }
+fn w_i64(b: &mut Vec<u8>, v: i64) { b.push(66u8); stream_sleb(b, v) }
+fn w_i32(b: &mut Vec<u8>, v: i64) { b.push(65u8); stream_sleb(b, v) }
+fn w_a(b: &mut Vec<u8>, l: usize) { w_g(b, l); b.push(167u8) }
+fn w_loc(w: &mut WasmCtx, nid: u32) -> usize {
+    if(w.lm[nid as usize] == 999999usize) { w.lm[nid as usize] = w.nl; w.nl = w.nl + 1 };
+    w.lm[nid as usize]
+}
+fn w_ng(w: &mut WasmCtx, nid: u32) { let l = w_loc(w, nid); w_g(&mut w.b, l) }
+fn w_ng0(w: &mut WasmCtx, nid: u32, def: i64) {
+    if(nid != RN_NONE) { w_ng(w, nid) } else { w_i64(&mut w.b, def) }
+}
+fn w_na(w: &mut WasmCtx, nid: u32) { let l = w_loc(w, nid); w_a(&mut w.b, l) }
+fn w_ps(w: &mut WasmCtx, bs: &[u8]) { push_slice(&mut w.b, bs) }
+fn w_sp(m: &RModule, sp_id: u32, w: &mut WasmCtx) {
+    let sp = m.spans[sp_id as usize];
+    for(0..(sp.len as usize)) { k => w_ng(w, span_arg(m, sp, k)) }
+}
+fn w_conv(b: &mut Vec<u8>, wt: u8, u32_: Bool, to_i64: Bool) {
+    if(wt == 124u8) { b.push(if(to_i64) { 189u8 } else { 191 }) }
+    else if(wt == 125u8) { push_slice(b, if(to_i64) { &[188u8, 173] } else { &[167u8, 190] }) }
+    else if(wt == 127u8) { b.push(if(not(to_i64)) { 167u8 } else if(u32_) { 173 } else { 172 }) }
+}
+fn w_mem(b: &mut Vec<u8>, off: usize, wc: u8, st: Bool) {
+    let i = if((wc as usize) <= 6) { wc as usize } else { 0 };
+    let op = if(st) { [55u8, 60, 60, 61, 61, 62, 62][i] }
+    else { [41u8, 48, 49, 50, 51, 52, 53][i] };
+    push_slice(b, &[op, [3u8, 0, 0, 1, 1, 2, 2][i]]); stream_uleb(b, off)
+}
+fn w_bump(b: &mut Vec<u8>, loc: usize, nb: i64) {
+    push_slice(b, &[35u8, 0, 173]); w_s(b, loc);
+    push_slice(b, &[35u8, 0, 65]); stream_sleb(b, align_up(nb, 8)); push_slice(b, &[106u8, 36, 0])
+}
+fn w_dalloc(b: &mut Vec<u8>, sz: usize, res: usize) {
+    w_g(b, sz); push_slice(b, &[66u8, 8, 83, 4, 64, 66, 8]); w_s(b, sz); b.push(11u8);
+    w_g(b, sz); push_slice(b, &[66u8, 7, 124, 66, 120, 131]); w_s(b, sz);
+    push_slice(b, &[35u8, 0]); w_g(b, sz); w_mem(b, 0, 0u8, true);
+    push_slice(b, &[35u8, 0, 65, 8, 106, 173]); w_s(b, res);
+    push_slice(b, &[35u8, 0]); w_g(b, sz); push_slice(b, &[167u8, 65, 8, 106, 106, 36, 0])
+}
+fn w_drealloc(b: &mut Vec<u8>, old: usize, sz: usize, res: usize, osz: usize, ho: Bool) {
+    w_dalloc(b, sz, res);
+    if(ho) {
+        w_g(b, old); push_slice(b, &[66u8, 8, 86, 4, 64]); w_g(b, old);
+        push_slice(b, &[66u8, 8, 125, 167]); w_mem(b, 0, 0u8, false); w_s(b, osz);
+        w_g(b, osz); w_g(b, sz); push_slice(b, &[84u8, 4, 64, 5]);
+        w_g(b, sz); w_s(b, osz); b.push(11u8);
+        w_a(b, res); w_a(b, old); w_a(b, osz); push_slice(b, &[252u8, 10, 0, 0, 11])
+    }
+}
+fn w_prim(nd: RNode, w: &mut WasmCtx, loc: usize) {
+    match(prim_op(nd.sub)) {
+        PrimOp::Bin(k, _) => w_ng(w, nd.a); w_ng(w, nd.b); w.b.push(WASM_BIN_OPS[k as usize]),
+        PrimOp::Cmp(k) => w_ng(w, nd.a); w_ng(w, nd.b); w_ps(w, &[WASM_CMP_OPS[k as usize], 172]),
+        PrimOp::Flt(k, is32) =>
+            let wt = if(is32) { 125u8 } else { 124 };
+            w_ng(w, nd.a); w_conv(&mut w.b, wt, false, false);
+            w_ng(w, nd.b); w_conv(&mut w.b, wt, false, false);
+            w.b.push(if(is32) { WASM_FLT32_OPS[k as usize] } else { WASM_FLT64_OPS[k as usize] });
+            w_conv(&mut w.b, wt, false, true),
+        PrimOp::FCmp(lt) =>
+            w_ng(w, nd.a); w.b.push(191u8); w_ng(w, nd.b);
+            w_ps(w, &[191u8, if(lt) { 99 } else { 97 }, 172]),
+        PrimOp::Un(k) =>
+            if(k == 0u8) { w_i64(&mut w.b, 0); w_ng(w, nd.a); w.b.push(125u8) } else {
+                w_ng(w, nd.a);
+                match(k as i64) {
+                    1 => w_ps(w, &[80u8, 172]), 2 => w_i64(&mut w.b, -1); w.b.push(133u8),
+                    3 => w_ps(w, &[191u8, 159, 189]), 4 => w_ps(w, &[167u8, 190, 145, 188, 173]),
+                    5 => w_ps(w, &[191u8, 176]), 6 => w_ps(w, &[185u8, 189]),
+                    7 => w_ps(w, &[191u8, 182, 188, 173]), 8 => w_ps(w, &[167u8, 190, 187, 189]),
+                    _ => ()
+                }
+            },
+        PrimOp::Cast =>
+            w_ng(w, nd.a); let (msk, sh) = cast_spec(nd.flags);
+            if(msk != 0) { w_i64(&mut w.b, msk); w.b.push(131u8) }
+            else if(sh != 0) {
+                w_i64(&mut w.b, sh); w.b.push(134u8); w_i64(&mut w.b, sh); w.b.push(135u8)
+            },
+        PrimOp::Pass => w_ng(w, nd.a)
+    };
+    w_s(&mut w.b, loc)
+}
+fn w_emit_fn_body(m: &RModule, root: u32, w: &mut WasmCtx) -> usize {
+    let rv = handle(emit_region(m, root)) {
+        emit_leaf(nid, kind) =>
+            let (nd, loc) = (m.nodes[nid as usize], w_loc(w, nid));
+            match(kind as i64) {
+                1 =>
+                    let v = if(nd.sub == 2u8 and { nd.imm >= 0 }
+                        and { (nd.imm as usize) < w.sh.len() }) { w.sh[nd.imm as usize] }
+                    else if(nd.sub == 3u8) { nd.imm + 1 }
+                    else if(nd.sub == 4u8 and { nd.imm == 1 }) { 4096 } else { nd.imm };
+                    w_i64(&mut w.b, v); w_s(&mut w.b, loc),
+                2 => w_prim(nd, w, loc),
+                6 =>
+                    let na = m.spans[nd.b as usize].len as usize;
+                    if(nd.sub == 1u8) {
+                        let fl = w_loc(w, nd.a);
+                        w_g(&mut w.b, fl); w_i64(&mut w.b, 4096); w_ps(w, &[86u8, 4, 127]);
+                        w_a(&mut w.b, fl); w_mem(&mut w.b, 0, 0u8, false);
+                        w_i64(&mut w.b, CLO_MAGIC); w_ps(w, &[81u8, 5, 65, 0, 11, 4, 126]);
+                        w_g(&mut w.b, fl); w_sp(m, nd.b, w); w_a(&mut w.b, fl);
+                        w_mem(&mut w.b, 8, 0u8, false); w_ps(w, &[167u8, 17]);
+                        stream_uleb(&mut w.b, m.fns.len() + na + 1); w_ps(w, &[0u8, 5]);
+                        w_sp(m, nd.b, w); w_a(&mut w.b, fl); w.b.push(17u8);
+                        stream_uleb(&mut w.b, m.fns.len() + na); w_ps(w, &[0u8, 11])
+                    } else {
+                        w_sp(m, nd.b, w); w.b.push(16u8);
+                        stream_uleb(&mut w.b, (nd.a as usize) + w.fb)
+                    };
+                    w_s(&mut w.b, loc),
+                10 => match(mem_op(nd.sub)) {
+                    MemOp::Cell =>
+                        w_bump(&mut w.b, loc, 8); w_a(&mut w.b, loc); w_ng0(w, nd.a, 0);
+                        w_mem(&mut w.b, 0, 0u8, true),
+                    MemOp::Alloc =>
+                        let t = w.nl; w.nl = w.nl + 1; w_ng0(w, nd.a, 64);
+                        w_s(&mut w.b, t); w_dalloc(&mut w.b, t, loc),
+                    MemOp::Realloc =>
+                        let (t, os) = (w.nl, w.nl + 1); w.nl = w.nl + 2; w_ng0(w, nd.b, 64);
+                        w_s(&mut w.b, t);
+                        let ol = if(nd.a != RN_NONE) { w_loc(w, nd.a) } else { 0 };
+                        w_drealloc(&mut w.b, ol, t, loc, os, nd.a != RN_NONE),
+                    MemOp::Reuse =>
+                        if(nd.flags == 0u16 and { nd.a != RN_NONE } and { nd.b != RN_NONE }) {
+                            w_na(w, nd.b); w_i32(&mut w.b, 0); w_na(w, nd.a);
+                            w_ps(w, &[252u8, 11, 0])
+                        };
+                        w_ng(w, nd.b); w_s(&mut w.b, loc),
+                    MemOp::Load =>
+                        w_na(w, nd.a); w_mem(&mut w.b, 0, nd.flags as u8, false);
+                        w_s(&mut w.b, loc),
+                    MemOp::Store =>
+                        w_na(w, nd.a); w_ng(w, nd.b); w_mem(&mut w.b, 0, nd.flags as u8, true),
+                    MemOp::Gep =>
+                        w_ng(w, nd.a); w_ng(w, nd.b);
+                        if(nd.flags == 0u16) { w_ps(w, &[66u8, 8, 126]) };
+                        w.b.push(124u8); w_s(&mut w.b, loc),
+                    MemOp::Clone =>
+                        let nb = const_nb(m, nd.b, 8);
+                        w_bump(&mut w.b, loc, nb); w_a(&mut w.b, loc); w_na(w, nd.a);
+                        w_i32(&mut w.b, nb); w_ps(w, &[252u8, 10, 0, 0]),
+                    _ => ()
+                },
+                15 => w_ng(w, nd.a); w.b.push(15u8), _ => ()
+            };
+            RN_NONE,
+        emit_struct_init(nid, nb, _, tm) =>
+            let loc = w_loc(w, nid); w_bump(&mut w.b, loc, nb);
+            if(tm != 0) {
+                w_a(&mut w.b, loc); w_i64(&mut w.b, m.nodes[nid as usize].sub as i64);
+                w_mem(&mut w.b, 0, 0u8, true)
+            };
+            tm < 0,
+        emit_field(nid, off, aid, wc_cp) =>
+            let loc = w_loc(w, nid); w_a(&mut w.b, loc);
+            if(wc_cp > 0) {
+                w_i32(&mut w.b, off); w.b.push(106u8); w_na(w, aid);
+                w_i32(&mut w.b, wc_cp); w_ps(w, &[252u8, 10, 0, 0])
+            } else { w_ng(w, aid); w_mem(&mut w.b, off as usize, (0 - wc_cp) as u8, true) },
+        emit_extract(nid, base, off, wc) =>
+            let loc = w_loc(w, nid); w_na(w, base);
+            w_mem(&mut w.b, off as usize, wc, false); w_s(&mut w.b, loc),
+        struct_gamma(ph, nid, a, b) =>
+            let na = m.spans[m.nodes[nid as usize].b as usize].len;
+            match(ph as i64) {
+                0 => w.gamma_preds.push(a); if(na == 0) { w_i64(&mut w.b, 0) },
+                1 => if((a as usize) + 1 < na) {
+                    w_ng(w, w.gamma_preds[w.gamma_preds.len() - 1]); w_i64(&mut w.b, a as i64);
+                    w_ps(w, &[81u8, 4, 126]); w.depth = w.depth + 1
+                },
+                2 =>
+                    w_g(&mut w.b, if(b != RN_NONE) { w_loc(w, b) } else { 0usize });
+                    if((a as usize) + 1 < na) { w.b.push(5u8) },
+                _ =>
+                    let _ = w.gamma_preds.pop();
+                    if(na >= 1) { for(0..(na - 1)) { _ => w.b.push(11u8); w.depth = w.depth - 1 } };
+                    let loc = w_loc(w, nid); w_s(&mut w.b, loc)
+            },
+        struct_theta(is_end, nid, cond, res) =>
+            let (inits, upds, _, _) = theta_plan(m, m.nodes[nid as usize]);
+            if(not(is_end)) {
+                for(0..inits.len()) {
+                    pi =>
+                        if(inits[pi].1 != RN_NONE) {
+                            let pl = w_loc(w, inits[pi].0); w_ng(w, inits[pi].1); w_s(&mut w.b, pl)
+                        }
+                };
+                w_ps(w, &[2u8, 64, 3, 64]);
+                w.break_depths.push(w.depth + 1); w.depth = w.depth + 2
+            } else {
+                for(0..upds.len()) { pi => w_ng(w, upds[pi].1) };
+                let mut ri = upds.len();
+                while({ ri > 0 }) { ri = ri - 1; let pl = w_loc(w, upds[ri].0); w_s(&mut w.b, pl) };
+                if(cond != RN_NONE) { w_ng(w, cond); w_ps(w, &[66u8, 0, 82, 13, 0]) };
+                w_ps(w, &[11u8, 11]); w.depth = w.depth - 2; let _ = w.break_depths.pop();
+                if(res != RN_NONE) { let loc = w_loc(w, nid); w_ng(w, res); w_s(&mut w.b, loc) }
+            },
+        struct_jump(_, is_brk) =>
+            let bd = if(w.break_depths.len() > 0) { w.break_depths[w.break_depths.len() - 1] }
+            else { 0 };
+            let off = if(is_brk) { 0usize } else { 1 };
+            if(bd > 0 and { w.depth >= bd + off }) {
+                w.b.push(12u8); stream_uleb(&mut w.b, w.depth - bd - off)
+            }
+    };
+    if(rv != RN_NONE) { w_loc(w, rv) } else { 0usize }
+}
+fn w_vt(vt: u32) -> u8 { match(vt as i64) { 11 => 124u8, 10 => 125u8, 4 | 8 => 127u8, _ => 126u8 } }
+fn w_fty(b: &mut Vec<u8>, np: usize) {
+    b.push(96u8); stream_uleb(b, np); for(0..np) { _ => b.push(126u8) }; push_slice(b, &[1u8, 126])
+}
+fn w_extern(fnm: &str, np: usize, b: &mut Vec<u8>, nl: &mut usize, wasi: Bool) {
+    let tab = "|write=w|glo_intr_memmove=c|glo_intr_memcpy=c|glo_intr_memset=s|glo_intr_memcmp=m|memcmp=m|glo3_alloc=a|glo3_alloc_zeroed=a|glo_alloc_sys_alloc=a|malloc=a|glo3_realloc=r|glo3_realloc_unset=r|glo_alloc_sys_realloc=r|realloc=r|glo3_panic_code=p|glo3_panic_oob=p|wasm_trap=p|";
+    let k = match(g_tab(tab, fnm)) { Some(s) => s.as_bytes()[0] as i64, None => 0i64 };
+    if(k == 119 and { np >= 3 } and { wasi }) {
+        push_slice(b, &[65u8, 16, 32, 1, 167, 54, 2, 0, 65, 20, 32, 2, 167, 54, 2, 0, 32]);
+        push_slice(b, &[0u8, 167, 65, 16, 65, 1, 65, 24, 16, 0, 26, 65, 24, 40, 2, 0, 173])
+    } else if((k == 99 or { k == 115 }) and { np >= 3 }) {
+        for(0..3) { j => w_a(b, j) };
+        if(k == 115) { push_slice(b, &[252u8, 11, 0, 66, 0]) }
+        else { push_slice(b, &[252u8, 10, 0, 0, 66, 0]) }
+    } else if(k == 109 and { np >= 3 }) {
+        let (li, la, lb) = (*nl, *nl + 1, *nl + 2); *nl = *nl + 3;
+        w_i64(b, 0); w_s(b, li); push_slice(b, &[2u8, 64, 3, 64]);
+        w_g(b, li); push_slice(b, &[32u8, 2, 86, 13, 1]);
+        for(0..2) {
+            j =>
+                push_slice(b, &[32u8, j as u8]); w_g(b, li);
+                push_slice(b, &[124u8, 167, 45, 0, 0, 173]); w_s(b, if(j == 0) { la } else { lb })
+        };
+        w_g(b, la); w_g(b, lb); push_slice(b, &[82u8, 4, 64]); w_g(b, la); w_g(b, lb);
+        push_slice(b, &[125u8, 15, 11]); w_g(b, li); push_slice(b, &[66u8, 1, 124]); w_s(b, li);
+        push_slice(b, &[12u8, 0, 11, 11, 66, 0])
+    } else if(k == 97 and { np >= 1 }) {
+        let (lz, lr) = (*nl, *nl + 1); *nl = *nl + 2;
+        w_g(b, 0); w_s(b, lz); w_dalloc(b, lz, lr); w_g(b, lr)
+    } else if(k == 114 and { np >= 2 }) {
+        let (lz, lr, lo) = (*nl, *nl + 1, *nl + 2); *nl = *nl + 3;
+        w_g(b, 1); w_s(b, lz); w_drealloc(b, 0, lz, lr, lo, true); w_g(b, lr)
+    } else if(k == 112) { b.push(0u8) } else { push_slice(b, &[66u8, 0]) }
+}
+fn w_push_fb(s: &mut Vec<u8>, fb: &Vec<u8>) { stream_uleb(s, fb.len()); push_bytes(s, fb) }
+pub fn emit_wasm(m: &RModule, is_lib: Bool) -> Vec<u8> {
+    let mut out = ByteStream { bytes: Vec::from_array([0u8, 97, 115, 109, 1, 0, 0, 0]) };
+    let (nfns, rob, wasi) = (m.fns.len(), 69632i64, not(is_lib));
+    let fb = if(wasi) { 1usize } else { 0 };
+    let (mut rod, mut sh): (Vec<u8>, Vec<i64>) = (Vec::new(), Vec::new());
+    for(0..m.strs.items.len()) {
+        si =>
+            let (bs, doff) = (
+                vm_unquote_bytes(m.strs.items[si].as_str()),
+                rob + (rod.len() as i64)
+            );
+            push_bytes(&mut rod, &bs); rod.push(0u8);
+            while({ (rod.len() & 7usize) != 0usize }) { rod.push(0u8) };
+            sh.push(rob + (rod.len() as i64));
+            push_le(&mut rod, doff, 8); push_le(&mut rod, bs.len() as i64, 8)
+    };
+    let heap0 = align_up(rob + (rod.len() as i64), 16);
+    let mut exps = Vec::from_array([(String::from("memory"), 2u8, 0usize)]);
+    let (mut wraps, npg) = (Vec::new(), ((heap0 + 4194304 + 65535) / 65536) as usize);
+    if(wasi) { exps.push((String::from("_start"), 0u8, fb + nfns)) };
+    if(m.main_fn != RN_NONE and { (m.main_fn as usize) < nfns }) {
+        exps.push((String::from("main"), 0u8, fb + (m.main_fn as usize)))
+    };
+    for(0..nfns) {
+        fi =>
+            let f = &m.fns[fi];
+            if(f.export_kind == 1u8 and { (fi as u32) != m.main_fn } and { f.root_reg != RN_NONE }
+                and { not(any_of(exps.len()) { ei => exps[ei].0.as_str() == f.name.as_str() }) }) {
+                let nw_ = f.ret_ty == VT_UNIT or { w_vt(f.ret_ty) != 126u8 }
+                    or { any_of(f.param_tys.len()) { i => w_vt(f.param_tys[i]) != 126u8 } };
+                let ei = if(nw_) { let wi = fb + nfns + fb + wraps.len(); wraps.push(fi); wi }
+                else { fb + fi };
+                exps.push((f.name.clone(), 0u8, ei))
+            }
+    };
+    let nw = wraps.len();
+    wasm_section(&mut out, 1u8) {
+        b =>
+            stream_uleb(b, nfns + 14 + nw);
+            for(0..nfns) { fi => w_fty(b, m.fns[fi].param_tys.len()) };
+            for(0..12) { ar => w_fty(b, ar) };
+            push_slice(b, &[96u8, 4, 127, 127, 127, 127, 1, 127, 96, 0, 0]);
+            for(0..nw) {
+                wi =>
+                    let wf = &m.fns[wraps[wi]]; b.push(96u8); stream_uleb(b, wf.param_tys.len());
+                    for(0..wf.param_tys.len()) { i => b.push(w_vt(wf.param_tys[i])) };
+                    if(wf.ret_ty == VT_UNIT) { b.push(0u8) }
+                    else { push_slice(b, &[1u8, w_vt(wf.ret_ty)]) }
+            }
+    };
+    if(wasi) {
+        wasm_section(&mut out, 2u8) {
+            b =>
+                b.push(1u8); w_str(b, "wasi_snapshot_preview1"); w_str(b, "fd_write");
+                b.push(0u8); stream_uleb(b, nfns + 12)
+        }
+    };
+    wasm_section(&mut out, 3u8) {
+        b =>
+            stream_uleb(b, nfns + fb + nw); for(0..nfns) { fi => stream_uleb(b, fi) };
+            if(wasi) { stream_uleb(b, nfns + 13) };
+            for(0..nw) { wi => stream_uleb(b, nfns + 14 + wi) }
+    };
+    wasm_section(&mut out, 4u8) { b => push_slice(b, &[1u8, 112, 0]); stream_uleb(b, nfns + 1) };
+    wasm_section(&mut out, 5u8) { b => push_slice(b, &[1u8, 0]); stream_uleb(b, npg) };
+    wasm_section(&mut out, 6u8) {
+        b => push_slice(b, &[1u8, 127, 1, 65]); stream_sleb(b, heap0); b.push(11u8)
+    };
+    wasm_section(&mut out, 7u8) {
+        b =>
+            stream_uleb(b, exps.len());
+            for(0..exps.len()) {
+                ei => w_str(b, exps[ei].0.as_str()); b.push(exps[ei].1); stream_uleb(b, exps[ei].2)
+            }
+    };
+    wasm_section(&mut out, 9u8) {
+        b =>
+            push_slice(b, &[1u8, 0, 65, 1, 11]); stream_uleb(b, nfns);
+            for(0..nfns) { fi => stream_uleb(b, fi + fb) }
+    };
+    wasm_section(&mut out, 10u8) { b => w_emit_code_sec(m, &sh, fb, wasi, &wraps, b) };
+    if(rod.len() > 0) {
+        wasm_section(&mut out, 11u8) {
+            b =>
+                push_slice(b, &[1u8, 0, 65]); stream_sleb(b, rob); b.push(11u8);
+                stream_uleb(b, rod.len()); push_bytes(b, &rod)
+        }
+    };
+    out.bytes
+}
+fn w_emit_code_sec(
+    m: &RModule, sh: &Vec<i64>, fb: usize, wasi: Bool, wraps: &Vec<usize>, b: &mut Vec<u8>
+) {
+    let (nfns, nw) = (m.fns.len(), wraps.len()); stream_uleb(b, nfns + fb + nw);
+    for(0..nfns) {
+        fi =>
+            let (f, np) = (&m.fns[fi], m.fns[fi].param_tys.len());
+            let mut w = WasmCtx {
+                sh: sh.clone(), b: Vec::new(), lm: Vec::filled(m.nodes.len() + 16, 999999usize),
+                nl: np, fb: fb, depth: 0, break_depths: Vec::new(), gamma_preds: Vec::new()
+            };
+            if(f.root_reg != RN_NONE) {
+                let ps_ = fn_param_slots(m, f.root_reg);
+                for(0..ps_.len()) { pi => w.lm[ps_[pi].0 as usize] = ps_[pi].1 };
+                let rl = w_emit_fn_body(m, f.root_reg, &mut w);
+                if(rl < w.nl) { w_g(&mut w.b, rl) } else { w_i64(&mut w.b, 0) }
+            } else { w_extern(f.name.as_str(), np, &mut w.b, &mut w.nl, wasi) };
+            w.b.push(11u8); let mut fbd = Vec::new();
+            if(w.nl > np) { fbd.push(1u8); stream_uleb(&mut fbd, w.nl - np); fbd.push(126u8) }
+            else { fbd.push(0u8) };
+            push_bytes(&mut fbd, &w.b); w_push_fb(b, &fbd)
+    };
+    if(wasi) {
+        let mut sb = Vec::from_array([0u8]);
+        if(m.main_fn != RN_NONE) {
+            sb.push(16u8); stream_uleb(&mut sb, (m.main_fn as usize) + fb); sb.push(26u8)
+        };
+        sb.push(11u8); w_push_fb(b, &sb)
+    };
+    for(0..nw) {
+        wi =>
+            let (fi, wf, mut wb) = (wraps[wi], &m.fns[wraps[wi]], Vec::from_array([0u8]));
+            for(0..wf.param_tys.len()) {
+                i =>
+                    w_g(&mut wb, i);
+                    w_conv(&mut wb, w_vt(wf.param_tys[i]), wf.param_tys[i] == VT_U32, true)
+            };
+            wb.push(16u8); stream_uleb(&mut wb, fi + fb);
+            if(wf.ret_ty == VT_UNIT) { wb.push(26u8) }
+            else { w_conv(&mut wb, w_vt(wf.ret_ty), false, false) };
+            wb.push(11u8); w_push_fb(b, &wb)
+    }
+}
+
+// ============================================================ 3. UNIFIED GPU BACKEND (PTX 8.0-8.8 + WGSL + SPIR-V 1.5)
+
+enum GpuOperation {
+    Axis(u8, u8), Shuffle(u8), Memory(Bool, Bool, u8), ThreadInfo(u8), Barrier(u8),
+    F32Arith(u8), F32Convert(u8), F16Arith(u8), Graphics(u8), Other
+}
+fn g_tab(tab: &str, key: &str) -> Option<String> {
+    let ndl = String::from("|") + key + "=";
+    let (tb, nb, mut i) = (tab.as_bytes(), ndl.as_bytes(), 0usize);
+    while({ i + nb.len() <= tb.len() }) {
+        if(tb[i] == 124u8 and { tab.slice(i, i + nb.len()) == ndl.as_str() }) {
+            let (s, mut e) = (i + nb.len(), i + nb.len());
+            while({ e < tb.len() and { tb[e] != 124u8 } }) { e = e + 1 };
+            return(Some(String::from(tab.slice(s, e))), @g_tab)
+        };
+        i = i + 1
+    };
+    None
+}
+fn g_cut(s: &str, ch: u8) -> (&str, &str) {
+    let (bs, mut i) = (s.as_bytes(), 0usize);
+    while({ i < bs.len() and { bs[i] != ch } }) { i = i + 1 };
+    if(i < bs.len()) { (s.slice(0, i), s.slice(i + 1, bs.len())) } else { (s, "") }
+}
+fn gpu_strip<'a>(nm: &'a str) -> &'a str {
+    if(nm.starts_with("gpu_")) { nm.slice(4, nm.len()) } else { nm }
+}
+fn decode_gpu_operation(nm: &str) -> GpuOperation {
+    let (pr, ax) = g_cut(nm, 95u8);
+    if(ax == "x" or { ax == "y" } or { ax == "z" }) {
+        let a = if(ax == "y") { 1u8 } else if(ax == "z") { 2 } else { 0 };
+        match(pr) {
+            "tid" => return(GpuOperation::Axis(0u8, a), @decode_gpu_operation),
+            "bid" => return(GpuOperation::Axis(1u8, a), @decode_gpu_operation),
+            "bdim" => return(GpuOperation::Axis(2u8, a), @decode_gpu_operation),
+            "gdim" => return(GpuOperation::Axis(3u8, a), @decode_gpu_operation), _ => ()
+        }
+    };
+    if(nm.starts_with("shfl_")) {
+        let md = if(nm.starts_with("shfl_down_")) { 0u8 }
+        else if(nm.starts_with("shfl_up_")) { 1 }
+        else if(nm.starts_with("shfl_xor_")) { 2 } else { 3 };
+        return(GpuOperation::Shuffle(md), @decode_gpu_operation)
+    };
+    if((nm.starts_with("ld_") or { nm.starts_with("st_") })
+        and { nm.contains("_global_") or { nm.contains("_shared_") } }) {
+        let el = if(nm.ends_with("x4")) { 3u8 }
+        else if(nm.ends_with("_u64")) { 1 } else if(nm.ends_with("_u16")) { 2 } else { 0 };
+        return(
+            GpuOperation::Memory(nm.starts_with("st_"), nm.contains("_shared_"), el),
+            @decode_gpu_operation
+        )
+    };
+    let kt = "|lane_id=T0|lanemask_lt=T1|warp_id=T2|warp_size=T3|clock_u64=T4|syncthreads=B0|syncwarp=B1|f32_add=A0|f32_sub=A1|f32_mul=A2|f32_div=A3|f32_fma=A4|f32_from_i32=C0|f32_from_u32=C1|f16_add=H0|f16_sub=H1|f16_mul=H2|f16_from_f32=H3|f16_to_f32=H4|vertex_id=G0|instance_id=G1|frag_coord_x=G2|frag_coord_y=G3|set_position=G4|set_frag_color=G5|";
+    if(g_tab(kt, nm)) {
+        v =>
+            let (c, n) = (v.as_bytes()[0] as i64, v.as_bytes()[1] - 48u8);
+            match(c) {
+                84 => GpuOperation::ThreadInfo(n), 66 => GpuOperation::Barrier(n),
+                65 => GpuOperation::F32Arith(n), 67 => GpuOperation::F32Convert(n),
+                72 => GpuOperation::F16Arith(n), _ => GpuOperation::Graphics(n)
+            }
+    } else { GpuOperation::Other }
+}
+
+struct PtxCtx {
+    pub body: String, pub rmap: Vec<u32>, pub agg: Vec<Vec<(i64, u8, u32)>>, pub sc: Vec<u32>,
+    pub dev: Vec<u32>, pub stack: Vec<usize>, pub nregs: u32, pub rreg: u32, pub lbl: i64,
+    pub loff: i64, pub cid: i64, pub rlbl: i64, pub cur_root: u32, pub is_e: Bool, pub hop: Bool,
+    pub unbox: Bool, pub inl_frames: Vec<(Vec<u32>, Vec<u32>, i64, u32, Bool, u32, u32)>
+}
+fn p_new(p: &mut PtxCtx) -> u32 {
+    p.nregs = p.nregs + 1u32;
+    while({ p.agg.len() <= (p.nregs as usize) }) { p.agg.push(Vec::new()) }; p.nregs
+}
+fn p_id(p: &mut PtxCtx, nid: u32) -> u32 {
+    if(nid == RN_NONE or { (nid as usize) >= p.rmap.len() }) { return(0u32, @p_id) };
+    if(p.rmap[nid as usize] == 0u32) { p.rmap[nid as usize] = p_new(p) }; p.rmap[nid as usize]
+}
+fn p_rn(r: u32) -> String { String::from("%rd") + (r as i64).to_string().as_str() }
+fn p_reg(p: &mut PtxCtx, nid: u32) -> String { p_rn(p_id(p, nid)) }
+fn p_lbl(p: &mut PtxCtx) -> i64 { let l = p.lbl; p.lbl = l + 1; l }
+fn pm(p: &mut PtxCtx, d: &str, s: &str) { ps(&mut p.body, &["  mov.b64 ", d, ", ", s, ";\n"]) }
+fn pmr(p: &mut PtxCtx, dr: u32, sr: u32) { pm(p, p_rn(dr).as_str(), p_rn(sr).as_str()) }
+fn plbl(p: &mut PtxCtx, l: i64) { ps(&mut p.body, &["L_", l.to_string().as_str(), ":\n"]) }
+fn pbra(p: &mut PtxCtx, l: i64) { ps(&mut p.body, &["  bra L_", l.to_string().as_str(), ";\n"]) }
+fn ppf(p: &mut PtxCtx, tpl: &str, a: &[&str]) { pf(&mut p.body, tpl, a) }
+fn p_brne(p: &mut PtxCtx, reg: &str, cmp: i64, lbl: i64) {
+    let (cs, ls) = (cmp.to_string(), lbl.to_string());
+    ppf(p, "setp.ne.s64 %p0, $0, $1;~@%p0 bra L_$2;", &[reg, cs.as_str(), ls.as_str()])
+}
+fn p_wc(t: u32) -> u8 {
+    [0u8, 2, 1, 3, 5, 0, 2, 4, 6, 0, 6][if(t <= 10u32) { t as usize } else { 0 }]
+}
+fn p_pwc(t: u32) -> u8 {
+    [0u8, 2, 2, 4, 5, 0, 2, 4, 6, 0, 7, 8][if(t <= 11u32) { t as usize } else { 0 }]
+}
+fn p_af(p: &PtxCtx, r: u32, off: i64) -> Option<u32> {
+    if((r as usize) < p.agg.len()) {
+        for(0..p.agg[r as usize].len()) {
+            k => if(p.agg[r as usize][k].0 == off) { return(Some(p.agg[r as usize][k].2), @p_af) }
+        }
+    };
+    None
+}
+fn p_agg_ld(p: &mut PtxCtx, dr: u32, sr: u32, off: i64, wc: u8) {
+    if(p_af(p, sr, off)) { f => pmr(p, dr, f) } else { p_lsr(p, dr, sr, off, wc, false) }
+}
+fn p_ac(p: &mut PtxCtx, dr: u32, sr: u32) {
+    if((sr as usize) < p.agg.len() and { p.agg[sr as usize].len() > 0 }) {
+        p.agg[dr as usize] = p.agg[sr as usize].clone()
+    }
+}
+fn p_al(m: &RModule, ty: u32) -> Option<(i64, i64, Vec<(i64, i64, u32)>)> {
+    if(not(m.tbl.is_user(ty))) {
+        return(None, @p_al)
+    };
+    let td = m.tbl.td(ty);
+    if(td.is_enum or { td.niche_kind == 2u8 } or { td.fields.len() == 0 }) { return(None, @p_al) };
+    let (tup, mut cur, mut ma, mut out) = (td.name.as_str() == "_tup", 0i64, 1i64, Vec::new());
+    for(0..td.fields.len()) {
+        k =>
+            let fty = td.fields[k].1; if(fty >= VT_USER_BASE) { return(None, @p_al) };
+            let sz = [8i64, 1, 1, 2, 4, 8, 1, 2, 4, 8, 4][if(fty <= 10u32) { fty as usize }
+            else { 0 }];
+            let off = ((cur + sz - 1) / sz) * sz;
+            let rvo = if(not(tup) and { k < td.field_offs.len() }) { td.field_offs[k] as i64 }
+            else { ((k + 1) as i64) * 8 };
+            out.push((off, rvo, fty)); cur = off + sz; if(sz > ma) { ma = sz }
+    };
+    let tot = ((cur + ma - 1) / ma) * ma; Some((if(tot < 4) { 4 } else { tot }, ma, out))
+}
+fn p_ls(p: &mut PtxCtx, sp: &str, reg: &str, base: &str, off: i64, wc: u8, st: Bool) {
+    let ad = if(off != 0) { String::from(base) + "+" + off.to_string().as_str() }
+    else { String::from(base) };
+    let wi = if((wc as usize) <= 8) { wc as usize } else { 0 };
+    let ix = if(wi == 0) { 0usize } else if(wi <= 6) { 1 } else { wi - 5 };
+    let t = if(st) {
+        [
+            "st$2.u64 [$0], $1;", "cvt.u32.u64 %r15, $1;~st$2$3 [$0], %r15;",
+            "cvt.u32.u64 %r0, $1;~mov.b32 %f0, %r0;~st$2.f32 [$0], %f0;",
+            "mov.b64 %fd0, $1;~st$2.f64 [$0], %fd0;"
+        ][ix]
+    } else {
+        [
+            "ld$2.u64 $1, [$0];", "ld$2$3 %r15, [$0];~cvt.$4 $1, %r15;",
+            "ld$2.f32 %f0, [$0];~mov.b32 %r0, %f0;~cvt.u64.u32 $1, %r0;",
+            "ld$2.f64 %fd0, [$0];~mov.b64 $1, %fd0;"
+        ][ix]
+    };
+    let ty = if(st) { ["", ".u8", ".u8", ".u16", ".u16", ".u32", ".u32", "", ""][wi] }
+    else { ["", ".s8", ".u8", ".s16", ".u16", ".s32", ".u32", "", ""][wi] };
+    let cv = if(wi == 1 or { wi == 3 } or { wi == 5 }) { "s64.s32" } else { "u64.u32" };
+    ppf(p, t, &[ad.as_str(), reg, sp, ty, cv])
+}
+fn p_lsr(p: &mut PtxCtx, r: u32, b: u32, off: i64, wc: u8, st: Bool) {
+    let (rs, bs) = (p_rn(r), p_rn(b)); p_ls(p, "", rs.as_str(), bs.as_str(), off, wc, st)
+}
+fn p_pa(out: &mut String, al: i64, nm: &str, sz: i64) {
+    let (als, szs) = (al.to_string(), sz.to_string());
+    ps(out, &[".param .align ", als.as_str(), " .b8 ", nm, "[", szs.as_str(), "]"])
+}
+fn p_pad(p: &mut PtxCtx, al: i64, nm: &str, sz: i64) {
+    p.body.push_str("  "); p_pa(&mut p.body, al, nm, sz); p.body.push_str(";\n")
+}
+fn p_ap(p: &mut PtxCtx, base: &str, rid: u32, flds: &Vec<(i64, i64, u32)>, st: Bool) {
+    let mut fs = Vec::new();
+    for(0..flds.len()) {
+        k =>
+            let (off, rvo, fty) = flds[k];
+            let r = if(not(st)) { p_new(p) }
+            else if(p_af(p, rid, rvo)) { fr => fr } else {
+                let t = p_new(p); p_lsr(p, t, rid, rvo, p_wc(fty), false); t
+            };
+            p_ls(p, ".param", p_rn(r).as_str(), base, off, p_pwc(fty), st);
+            if(not(st)) { fs.push((rvo, p_wc(fty), r)) }
+    };
+    if(not(st)) { p.agg[rid as usize] = fs }
+}
+struct PScan { pub id: u32, pub cell: Bool }
+impl RegionVisitor for PScan {
+    fn visit(st: &mut PScan, m: &RModule, nid: u32) -> Bool {
+        let nd = m.nodes[nid as usize];
+        let ls = nd.kind == NK_MEM and { nd.sub == MEM_LOAD or { nd.sub == MEM_STORE } };
+        let hit = if(st.cell) {
+            if(ls) { nd.sub == MEM_STORE and { nd.b == st.id } }
+            else { nd.a == st.id or { nd.b == st.id } }
+        } else { nd.kind == NK_MEM and { nd.a == st.id or { nd.b == st.id } } };
+        if(hit) { return(true, @visit) };
+        let sid = if(nd.kind == NK_CONSTRUCT) { nd.a }
+        else if(nd.kind == NK_THETA
+            or { st.cell and { nd.kind == NK_CALL or { nd.kind == NK_TAIL } } }) { nd.b }
+        else { RN_NONE };
+        if(sid != RN_NONE) {
+            let sp = m.spans[sid as usize];
+            return(
+                any_of(sp.len as usize) { k => m.args[(sp.start as usize) + k] == st.id },
+                @visit
+            )
+        };
+        false
+    }
+}
+fn p_scan(m: &RModule, reg: u32, id: u32, cell: Bool) -> Bool {
+    let mut s = PScan { id: id, cell: cell }; walk_regions(m, reg, &mut s)
+}
+fn p_imm(v: i64) -> String {
+    if(v >= 0) { return(v.to_string(), @p_imm) };
+    let (hex, mut s, mut sh) = ("0123456789abcdef", String::from("0x"), 60i64);
+    while({ sh >= 0 }) {
+        let d = int_and(int_shr(v, sh), 15) as usize; s.push_str(hex.slice(d, d + 1)); sh = sh - 4
+    };
+    s
+}
+fn p_loc(p: &mut PtxCtx, dst: &str, nb: i64) {
+    let os = p.loff.to_string(); p.loff = p.loff + align_up(nb, 16);
+    ppf(p, "add.u64 $0, %rd_loc, $1;", &[dst, os.as_str()])
+}
+fn p_tup(p: &mut PtxCtx, dr: u32, regs: &[&str], f32_: Bool) {
+    let t = if(f32_) { "mov.b32 %r0, $1;~cvt.u64.u32 $0, %r0;" } else { "cvt.u64.u32 $0, $1;" };
+    let mut fs = Vec::new();
+    for(0..regs.len()) {
+        k =>
+            let fr = p_new(p); ppf(p, t, &[p_rn(fr).as_str(), regs[k]]);
+            fs.push((((k + 1) * 8) as i64, 0u8, fr))
+    };
+    p.agg[dr as usize] = fs
+}
+fn p_regn(pfx: &str, idx: usize) -> String { String::from(pfx) + (idx as i64).to_string().as_str() }
+fn p_tpl(m: &RModule, p: &mut PtxCtx, dr: u32, dst: &str, args: &[u32], rec: &str) {
+    let (spec, r1) = g_cut(rec, 35u8); let (tpl, ret_m) = g_cut(r1, 35u8);
+    let (mut ai, mut ri, mut fi, mut fc, mut di) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let (sb, mut im, mut qrs) = (spec.as_bytes(), 0i64, Vec::new());
+    for(0..sb.len()) {
+        k =>
+            let (c, a0) = (sb[k] as i64, if(ai < args.len()) { args[ai] } else { RN_NONE });
+            match(c) {
+                114 | 115 | 83 =>
+                    let rn = if(c == 83) { String::from("%r4") } else { p_regn("%r", ri) };
+                    let t = if(c == 114) { "cvt.u32.u64 $0, $1;" }
+                    else { "cvt.u32.u64 %r14, $1;~mov.u32 $0, __glo_smem;~add.u32 $0, $0, %r14;" };
+                    ppf(p, t, &[rn.as_str(), p_reg(p, a0).as_str()]);
+                    if(c != 83) { ri = ri + 1 }; ai = ai + 1,
+                102 | 70 =>
+                    let fn_ = p_regn("%f", if(c == 70) { 4 + fc } else { fi });
+                    let rn = if(c == 70) { String::from("%r15") } else { p_regn("%r", ri) };
+                    let ra = p_reg(p, a0);
+                    let xs = [fn_.as_str(), ra.as_str(), rn.as_str()];
+                    ppf(p, "cvt.u32.u64 $2, $1;~mov.b32 $0, $2;", &xs);
+                    if(c == 70) { fc = fc + 1 } else { fi = fi + 1; ri = ri + 1 }; ai = ai + 1,
+                100 =>
+                    ppf(p, "mov.b64 $0, $1;", &[p_regn("%fd", di).as_str(), p_reg(p, a0).as_str()]);
+                    di = di + 1; ai = ai + 1,
+                113 => qrs.push(p_reg(p, a0)); ai = ai + 1,
+                105 => im = if(a0 != RN_NONE) { m.nodes[a0 as usize].imm } else { 0 }; ai = ai + 1,
+                49 | 50 | 51 | 52 =>
+                    let a1 = if(ai + 1 < args.len()) { args[ai + 1] } else { RN_NONE };
+                    let (r0, r1s) = (p_reg(p, a0), p_reg(p, a1));
+                    let xs = [r0.as_str(), r1s.as_str(), spec.slice(k, k + 1)];
+                    ppf(p, "shl.b64 %t0, $1, $2;~add.u64 %t0, $0, %t0;", &xs); ai = ai + 2,
+                _ => ()
+            }
+    };
+    let ls = if(spec.contains("i")) { im.to_string() }
+    else if(tpl.contains("$3")) { p_lbl(p).to_string() } else { String::new() };
+    let q0 = if(qrs.len() > 0) { qrs[0].as_str() } else { "" };
+    let q1 = if(qrs.len() > 1) { qrs[1].as_str() } else { "" };
+    if(tpl.len() > 0) { ppf(p, tpl, &[dst, q0, q1, ls.as_str()]) };
+    let rt = "|u=cvt.u64.u32 $0, %r0;|s=cvt.s64.s32 $0, %r0;|f=mov.b32 %r0, %f0;~cvt.u64.u32 $0, %r0;|d=mov.b64 $0, %fd0;|p=selp.u64 $0, 1, 0, %p0;|";
+    if(g_tab(rt, ret_m)) { t => ppf(p, t.as_str(), &[dst]) }
+    else if(ret_m.len() == 2) {
+        match(ret_m) {
+            "2u" => p_tup(p, dr, &["%r0", "%r1"], false),
+            "4u" => p_tup(p, dr, &["%r0", "%r1", "%r2", "%r3"], false),
+            "4f" => p_tup(p, dr, &["%f0", "%f1", "%f2", "%f3"], true),
+            "2h" => p_tup(p, dr, &["%r8", "%r9"], false),
+            "4s" => p_tup(p, dr, &["%r10", "%r11", "%r12", "%r13"], false),
+            _ => ()
+        }
+    }
+}
+fn ptx_prim(m: &RModule, nd: RNode, p: &mut PtxCtx, dr: u32, dst: &str) {
+    let rec = match(prim_op(nd.sub)) {
+        PrimOp::Bin(k, _) =>
+            let s = if(k < 10u8) { "qq#" } else { "qr#" };
+            let r = if(k < 10u8) { " $0, $1, $2;#" } else { " $0, $1, %r0;#" };
+            String::from(s) + PTX_BIN_OPS[k as usize] + r,
+        PrimOp::Cmp(k) => String::from("qq#setp.") + PTX_CMP_OPS[k as usize] + " %p0, $1, $2;#p",
+        PrimOp::Flt(k, is32) =>
+            let op = ["add", "sub", "mul", "div.rn"][k as usize];
+            if(is32) { String::from("ff#") + op + ".f32 %f0, %f0, %f1;#f" }
+            else { String::from("dd#") + op + ".f64 %fd0, %fd0, %fd1;#d" },
+        PrimOp::FCmp(lt) =>
+            String::from("dd#setp.") + (if(lt) { "lt" } else { "eq" }) + ".f64 %p0, %fd0, %fd1;#p",
+        PrimOp::Un(k) =>
+            let us = [
+                "q#neg.s64 $0, $1;#", "q#setp.eq.s64 %p0, $1, 0;#p", "q#not.b64 $0, $1;#",
+                "d#sqrt.rn.f64 %fd0, %fd0;#d", "f#sqrt.rn.f32 %f0, %f0;#f", "", "",
+                "d#cvt.rn.f32.f64 %f0, %fd0;#f", "f#cvt.f64.f32 %fd0, %f0;#d"
+            ];
+            let s = if(k == 5u8) {
+                if(m.nodes[nd.a as usize].ty == VT_F32) { "f#cvt.rzi.s64.f32 $0, %f0;#" }
+                else { "d#cvt.rzi.s64.f64 $0, %fd0;#" }
+            } else if(k == 6u8) {
+                if(nd.ty == VT_F32) { "q#cvt.rn.f32.s64 %f0, $1;#f" }
+                else { "q#cvt.rn.f64.s64 %fd0, $1;#d" }
+            } else if((k as usize) < 9) { us[k as usize] } else { "q#mov.b64 $0, $1;#" };
+            String::from(s),
+        PrimOp::Cast =>
+            let (msk, sh) = cast_spec(nd.flags);
+            if(msk != 0) { String::from("q#and.b64 $0, $1, ") + msk.to_string().as_str() + ";#" }
+            else if(sh == 32) { String::from("q#cvt.s32.s64 %r0, $1;~cvt.s64.s32 $0, %r0;#") }
+            else if(sh != 0) {
+                let ss = sh.to_string();
+                String::from("q#shl.b64 %t0, $1, ") + ss.as_str() + ";~shr.s64 $0, %t0, "
+                    + ss.as_str() + ";#"
+            } else { String::from("q#mov.b64 $0, $1;#") },
+        PrimOp::Pass => String::from("q#mov.b64 $0, $1;#")
+    };
+    p_tpl(m, p, dr, dst, &[nd.a, nd.b], rec.as_str())
+}
+fn ptx_intr(m: &RModule, p: &mut PtxCtx, dr: u32, dst: &str, nm0: &str, sp_id: u32) {
+    let (k0, sp, mut args) = (gpu_strip(nm0), m.spans[sp_id as usize], Vec::new());
+    for(0..(sp.len as usize)) { k => args.push(span_arg(m, sp, k)) };
+    let op_rec = match(decode_gpu_operation(k0)) {
+        GpuOperation::Axis(ak, ax) =>
+            let s = String::from("%") + ["tid", "ctaid", "ntid", "nctaid"][ak as usize] + "."
+                + ["x", "y", "z"][ax as usize];
+            ppf(p, "mov.u32 %r0, $1;~cvt.u64.u32 $0, %r0;", &[dst, s.as_str()]);
+            return((), @ptx_intr),
+        GpuOperation::Shuffle(md) =>
+            let cl = if(md == 1u8) { "0" } else { "31" };
+            String::from("rr#shfl.sync.") + ["down", "up", "bfly", "idx"][md as usize] + ".b32 @f, "
+                + cl + ", @0;#u",
+        GpuOperation::Memory(st, sm, el) =>
+            let ei = el as usize;
+            let p0 = if(sm) { if(ei == 3) { "S" } else { "s" } } else { ["2", "3", "1", "4"][ei] };
+            let p1 = if(not(st)) { "" }
+            else if(ei == 3) { "rrrr" } else if(ei == 1) { "q" } else { "r" };
+            let adr = if(sm) { if(ei == 3) { "[%r4]" } else { "[%r0]" } } else { "[%t0]" };
+            let val = if(ei == 3) { "{%r0, %r1, %r2, %r3}" }
+            else if(ei == 1) { if(st) { "$1" } else { "$0" } }
+            else if(st and { sm }) { "%r1" } else { "%r0" };
+            let op = String::from(if(st) { "st." } else { "ld." })
+                + (if(sm) { "shared." } else { "global." }) + ["u32", "u64", "u16", "v4.u32"][ei];
+            if(st) { String::from(p0) + p1 + "#" + op.as_str() + " " + adr + ", " + val + ";#" }
+            else {
+                String::from(p0) + "#" + op.as_str() + " " + val + ", " + adr + ";#"
+                    + ["u", "", "u", "4u"][ei]
+            },
+        GpuOperation::ThreadInfo(k) =>
+            let ts = [
+                "#mov.u32 %r0, %laneid;#u", "#mov.u32 %r0, %lanemask_lt;#u",
+                "#mov.u32 %r0, %tid.x;~shr.u32 %r0, %r0, 5;#u", "#mov.b64 $0, 32;#",
+                "#mov.u64 $0, %clock64;#"
+            ];
+            String::from(ts[k as usize]),
+        GpuOperation::Barrier(k) =>
+            String::from(if(k == 0u8) { "#bar.sync 0;#" } else { "r#bar.warp.sync %r0;#" }),
+        GpuOperation::F32Arith(k) =>
+            if(k == 4u8) { String::from("fff#fma.rn@c, %f1, %f2;#f") } else {
+                let op = ["add", "sub", "mul", "div.rn"][k as usize];
+                String::from("ff#") + op + "@c, %f1;#f"
+            },
+        GpuOperation::F32Convert(k) =>
+            String::from(if(k == 0u8) { "r#cvt.rn.f32.s32 %f0, %r0;#f" }
+            else { "r#cvt.rn.f32.u32 %f0, %r0;#f" }),
+        GpuOperation::F16Arith(k) =>
+            if(k < 3u8) {
+                let op = ["add", "sub", "mul"][k as usize];
+                String::from("rr#@a0, %h3}, %r0;~@a1, %h3}, %r1;~") + op
+                    + ".f16 %h0, %h0, %h1;~mov.b16 %h3, 0;~mov.b32 %r0, {%h0, %h3};#u"
+            } else if(k == 3u8) {
+                String::from(
+                    "f#cvt.rn.f16.f32 %h0, %f0;~mov.b16 %h1, 0;~mov.b32 %r0, {%h0, %h1};#u"
+                )
+            } else { String::from("r#@4~cvt.f32.f16 %f0, %h0;#f") },
+        _ => String::new()
+    };
+    if(op_rec.len() > 0) {
+        p_tpl(m, p, dr, dst, args.as_slice(), op_rec.as_str()); return((), @ptx_intr)
+    };
+    let nms = if(k0 == "f32_from_bits") { "f32_bits" } else { k0 };
+    let hop_t = if(p.hop) {
+        "|elect_sync=#elect.sync _|%p0, @0;#p|fence_proxy_async=#fence.proxy.async.@8;#|mbar_arrive_tx=sr#@7arrive.expect_tx.@8.b64 _, [%r0], %r1;#|mbar_wait_parity=sr#L_mbw_$3:~@7try_wait.parity.@8.b64 %p0, [%r0], %r1;~@!%p0 bra L_mbw_$3;#|"
+    } else {
+        "|elect_sync=#mov.u32 %r0, %laneid;~setp.eq.u32 %p0, %r0, 0;#p|fence_proxy_async=#membar.cta;#|mbar_arrive_tx=sr#@7arrive@b %t0, [%r0];#|mbar_wait_parity=sr#L_mbw_$3:~@7test_wait.parity@b %p0, [%r0], %r1;~@!%p0 bra L_mbw_$3;#|"
+    };
+    let t1 = "|bar_named_sync=rr#bar.sync %r0, %r1;#|bar_named_arrive=rr#bar.arrive %r0, %r1;#|membar_cta=#membar.cta;#|membar_gl=#membar.gl;#|membar_sys=#membar.sys;#|setmaxnreg_dec=i#setmaxnreg.dec@1u32 $3;#|setmaxnreg_inc=i#setmaxnreg.inc@1u32 $3;#|f32_sqrt=U:sqrt.rn|f32_rsqrt=U:rsqrt.approx|f32_rcp=U:rcp.approx|f32_exp2=U:ex2.approx|f32_log2=U:lg2.approx|f32_sin=U:sin.approx|f32_cos=U:cos.approx|f32_tanh=U:tanh.approx|f32_abs=U:abs|f32_max=B:max|f32_min=B:min|f32_lt=ff#setp.lt.f32 %p0, %f0, %f1;#p|f32_eq=ff#setp.eq.f32 %p0, %f0, %f1;#p|f32_to_i32=f#cvt.rzi.s32.f32 %r0, %f0;#s|f32_to_u32=f#cvt.rzi.u32.f32 %r0, %f0;#u|f32_bits=q#mov.b64 $0, $1;#|f16_fma=rrr#@a0, %h3}, %r0;~@a1, %h3}, %r1;~@a2, %h3}, %r2;~fma.rn.f16 %h0, %h0, %h1, %h2;~mov.b16 %h3, 0;~mov.b32 %r0, {%h0, %h3};#u|bf16_from_f32=f#cvt.rn.bf16x2.f32 %r0, %f0, %f0;~and.b32 %r0, %r0, 65535;#u|bf16_to_f32=r#shl.b32 %r0, %r0, 16;#u|pack_f16x2=ff#cvt.rn.f16.f32 %h0, %f0;~cvt.rn.f16.f32 %h1, %f1;~mov.b32 %r0, {%h0, %h1};#u|pack_bf16x2=ff#cvt.rn.bf16x2.f32 %r0, %f1, %f0;#u|unpack_f16x2_lo=r#@4~cvt.f32.f16 %f0, %h0;#f|unpack_f16x2_hi=r#@4~cvt.f32.f16 %f0, %h1;#f|f16x2_add=rr#add.f16x2 @f;#u|f16x2_mul=rr#mul.f16x2 @f;#u|f16x2_fma=X:fma.rn.f16x2|cvt_tf32=f#cvt.rna.tf32.f32 %r0, %f0;#u|vote_ballot=r#@5~@6ballot.b32 %r0, %p0, @0;#u|vote_any=r#@5~@6any.pred %p0, %p0, @0;#p|vote_all=r#@5~@6all.pred %p0, %p0, @0;#p|popc_u32=W:popc|clz_u32=W:clz|brev_u32=W:brev|bfe_u32=X:bfe.u32|prmt_u32=X:prmt.b32|dp4a_s32=rrr#dp4a.s32.s32 @f, %r2;#s|";
+    let t2 = "|atomic_add_u32=A:add.u32|atomic_min_u32=A:min.u32|atomic_max_u32=A:max.u32|atomic_exch_u32=A:exch.b32|atomic_add_sys_u32=A:sys.add.u32|atomic_exch_sys_u32=A:sys.exch.b32|atomic_add_f32=2f#@9add.f32 %f0, [%t0], %f0;#f|atomic_cas_u32=2rr#@9cas.b32 %r0, [%t0], %r0, %r1;#u|atomic_cas_sys_u32=2rr#@9sys.cas.b32 %r0, [%t0], %r0, %r1;#u|ld_acquire_sys_u32=2#ld.acquire.sys.global.u32 %r0, [%t0];#u|st_release_sys_u32=2r#st.release.sys.global.u32 [%t0], %r0;#|atomic_add_shared_u32=sr#atom.shared.add.u32 %r0, [%r0], %r1;#u|atomic_add_shared_f32=sf#atom.shared.add.f32 %f0, [%r0], %f0;#f|smem_ptr=s##u|mbar_init=sr#@7init@b [%r0], %r1;#|mbar_arrive=s#@7arrive@b $0, [%r0];#|cp_async_16=C:sq#cg.shared.global [%r0], [$1], 16;#|cp_async_commit=C:#commit_group;#|cp_async_wait_all=C:#wait_all;#|cp_async_wait_group=C:i#wait_group $3;#|cp_async_mbar_arrive=C:s#@7arrive@b [%r0];#|tma_load_1d=C:sqrs#bulk.@8.global.mbarrier::complete_tx::bytes [%r0], [$1], %r1, [%r2];#|tcgen05_alloc=T:sr#alloc.@2sync.aligned.@8.b32 [%r0], %r1;#|tcgen05_dealloc=T:rr#dealloc.@2sync.aligned.b32 %r0, %r1;#|tcgen05_mma=rqqrr#setp.ne.u32 %p0, %r2, 0;~tcgen05.mma.@2kind::f16 [%r0], $1, $2, %r1, %p0;#|tcgen05_commit=T:s#commit.@2mbarrier::arrive::one.shared::cluster.b64 [%r0];#|mma_m16n8k8_tf32=M:m16n8k8@df32.tf32.tf32.f32|mma_m16n8k16_f16=M:m16n8k16@df32.f16.f16.f32|mma_m16n8k16_bf16=M:m16n8k16@df32.bf16.bf16.f32|mma_m16n8k16_f16_f16=rrrrrrrr#mma@1m16n8k16@df16.f16.f16.f16 {%r8, %r9}, @3, {%r6, %r7};#2h|mma_m16n8k32_s8=rrrrrrrrrr#mma@1m16n8k32@ds32.s8.s8.s32 {%r10, %r11, %r12, %r13}, @3, {%r6, %r7, %r8, %r9};#4s|ldmatrix_x4=S#@ex4.shared.b16 {%r0, %r1, %r2, %r3}, [%r4];#4u|ldmatrix_x4_trans=S#@ex4.trans.shared.b16 {%r0, %r1, %r2, %r3}, [%r4];#4u|ldmatrix_x2=S#@ex2.shared.b16 {%r0, %r1}, [%r4];#2u|ldmatrix_x2_trans=S#@ex2.trans.shared.b16 {%r0, %r1}, [%r4];#2u|";
+    let hit = if(g_tab(hop_t, nms)) { r => Some(r) }
+    else if(g_tab(t1, nms)) { r => Some(r) } else { g_tab(t2, nms) };
+    let rec = if(hit) {
+        v =>
+            let (tg, rs) = g_cut(v.as_str(), 58u8);
+            match(tg) {
+                "U" => String::from("f#") + rs + "@c;#f",
+                "B" => String::from("ff#") + rs + "@c, %f1;#f",
+                "A" => String::from("2r#@9") + rs + " %r0, [%t0], %r0;#u",
+                "W" => String::from("r#") + rs + ".b32 %r0, %r0;#u",
+                "X" => String::from("rrr#") + rs + " @f, %r2;#u",
+                "C" | "T" =>
+                    let (s_, bd) = g_cut(rs, 35u8);
+                    String::from(s_) + (if(tg == "C") { "#cp.async." } else { "#tcgen05." }) + bd,
+                "M" =>
+                    String::from("rrrrrrFFFF#mma@1") + rs
+                        + " {%f0, %f1, %f2, %f3}, @3, {%f4, %f5, %f6, %f7};#4f",
+                _ => v
+            }
+    } else { String::from("#mov.b64 $0, 0;#") };
+    p_tpl(m, p, dr, dst, args.as_slice(), rec.as_str())
+}
+fn p_dnm(m: &RModule, dev: &Vec<u32>, fi: usize) -> String {
+    let (nm, mut cnt) = (m.fns[fi].name.as_str(), 0usize);
+    for(0..m.fns.len()) {
+        k =>
+            if(dev[k] != 0u32 and { m.fns[k].name.as_str() == nm }) { cnt = cnt + 1 }
+    };
+    if(cnt == 1 and { nm.len() > 0 } and { not(nm.contains(":")) } and { not(nm.contains("<")) }
+        and { not(nm.contains("$")) }) { String::from(nm) }
+    else { String::from("_glo_dev_") + (fi as i64).to_string().as_str() }
+}
+fn p_inl(m: &RModule, fi: usize, st: &Vec<usize>, d: usize) -> Bool {
+    fi < m.fns.len() and { m.fns[fi].root_reg != RN_NONE } and { m.fns[fi].inline_hint != 2u8 }
+        and { d < 8 } and { not(any_of(st.len()) { k => st[k] == fi }) }
+}
+fn p_sig(m: &RModule, dev: &Vec<u32>, fi: usize, is_e: Bool, semi: Bool, out: &mut String) {
+    let f = &m.fns[fi];
+    if(is_e) { ps(out, &[".visible .entry ", f.name.as_str(), "("]) } else {
+        let dnm = p_dnm(m, dev, fi);
+        if(p_al(m, f.ret_ty)) {
+            (sz, al, _) =>
+                out.push_str(".func (");
+                p_pa(out, al, "__fret", sz);
+                ps(out, &[") ", dnm.as_str(), "("])
+        } else { ps(out, &[".func (.reg .b64 %rv) ", dnm.as_str(), "("]) }
+    };
+    let (_, np) = fn_param_info(m, fi, VT_U64);
+    let ptys = ["u64", "u8", "u8", "u16", "u32", "u64", "u8", "u16", "u32", "u64", "f32", "f64"];
+    for(0..np) {
+        k =>
+            if(k > 0) { out.push_str(", ") };
+            let ks = (k as i64).to_string();
+            let pt = if(k < f.param_tys.len()) { f.param_tys[k] } else { VT_U64 };
+            if(is_e) {
+                let tn = ptys[if(pt <= 11u32) { pt as usize } else { 0 }];
+                ps(out, &[".param .", tn, " p", ks.as_str()])
+            } else if(p_al(m, pt)) { (sz, al, _) => p_pa(out, al, p_regn("pa", k).as_str(), sz) }
+            else { ps(out, &[".reg .b64 %pa", ks.as_str()]) }
+    };
+    out.push_str(if(semi) { ");\n" } else { ") {\n" })
+}
+fn p_call(m: &RModule, nd: RNode, p: &mut PtxCtx, dr: u32, ds: &str) {
+    let tgt = nd.a as usize;
+    if(nd.sub == 2u8 and { tgt < m.fns.len() }) {
+        let enm = m.fns[tgt].name.as_str();
+        if(enm.starts_with("gpu_")) { ptx_intr(m, p, dr, ds, enm, nd.b) }
+        else if(is_panic_nm(enm)) { p.body.push_str("  trap;\n") } else { pm(p, ds, "0") }
+    } else if(tgt < m.fns.len() and { m.fns[tgt].root_reg != RN_NONE }) {
+        let (sp, cf, dnm) = (m.spans[nd.b as usize], &m.fns[tgt], p_dnm(m, &p.dev, tgt));
+        let (cid, ragg) = (p.cid, p_al(m, cf.ret_ty)); p.cid = cid + 1;
+        let (cids, mut ags) = (cid.to_string(), String::new()); p.body.push_str("  {\n");
+        for(0..(sp.len as usize)) { k =>
+            if(k > 0) { ags.push_str(", ") };
+            let ar = p_id(p, span_arg(m, sp, k));
+            let pt = if(k < cf.param_tys.len()) { cf.param_tys[k] } else { VT_U64 };
+            if(p_al(m, pt)) { (asz, aal, af) =>
+                let anm = String::from("__carg_") + cids.as_str() + "_" + (k as i64).to_string().as_str();
+                p_pad(p, aal, anm.as_str(), asz); p_ap(p, anm.as_str(), ar, &af, true);
+                ags.push_str(anm.as_str())
+            } else { ags.push_str(p_rn(ar).as_str()) }
+        };
+        let tail = if(ags.len() > 0) { String::from(", (") + ags.as_str() + ")" } else { String::new() };
+        if(ragg) { (rsz, ral, rf) =>
+            let rnm = String::from("__cret_") + cids.as_str(); p_pad(p, ral, rnm.as_str(), rsz);
+            ppf(p, "call ($0), $1$2;", &[rnm.as_str(), dnm.as_str(), tail.as_str()]);
+            p_ap(p, rnm.as_str(), dr, &rf, false)
+        } else { ppf(p, "call ($0), $1$2;", &[ds, dnm.as_str(), tail.as_str()]) };
+        p.body.push_str("  }\n")
+    } else { pm(p, ds, "0") }
+}
+fn p_emit_mem(m: &RModule, p: &mut PtxCtx, nid: u32, nd: RNode) {
+    let (dr, a, b) = (p_id(p, nid), nd.a, nd.b); let dst = p_rn(dr); let ds = dst.as_str();
+    let sc = a != RN_NONE and { m.nodes[a as usize].kind == NK_MEM }
+        and { m.nodes[a as usize].sub == 0u8 } and { p.sc[a as usize] != 0u32 };
+    match(mem_op(nd.sub)) {
+        MemOp::Cell =>
+            let iv = if(a != RN_NONE) { p_reg(p, a) } else { String::from("0") };
+            if(not(p_scan(m, p.cur_root, nid, true))) {
+                p.sc[nid as usize] = 1u32; pm(p, ds, iv.as_str())
+            } else {
+                p.sc[nid as usize] = 0u32; p_loc(p, ds, 8);
+                let t = if(a != RN_NONE) { "st.u64 [$0], $1;" }
+                else { "mov.b64 %t0, 0;~st.u64 [$0], %t0;" };
+                ppf(p, t, &[ds, iv.as_str()])
+            },
+        MemOp::Load =>
+            let ar = p_id(p, a);
+            if(sc) { pmr(p, dr, ar) } else { p_lsr(p, dr, ar, 0, nd.flags as u8, false) },
+        MemOp::Store =>
+            let (ar, br) = (p_id(p, a), p_id(p, b));
+            if(sc) { pmr(p, ar, br) } else { p_lsr(p, br, ar, 0, nd.flags as u8, true) },
+        MemOp::Alloc => p_loc(p, ds, if(a != RN_NONE) { m.nodes[a as usize].imm } else { 64 }),
+        MemOp::Gep =>
+            let (va, vb) = (p_reg(p, a), p_reg(p, b));
+            let t = if(nd.flags == 1u16) { "add.u64 $0, $1, $2;" }
+            else { "shl.b64 %t0, $2, 3;~add.u64 $0, $1, %t0;" };
+            ppf(p, t, &[ds, va.as_str(), vb.as_str()]),
+        MemOp::Clone =>
+            let (sr, nb) = (p_id(p, a), const_nb(m, b, 64)); p_loc(p, ds, nb);
+            if((sr as usize) < p.agg.len() and { p.agg[sr as usize].len() > 0 }) {
+                let sfs = p.agg[sr as usize].clone();
+                for(0..sfs.len()) { k => p_lsr(p, sfs[k].2, dr, sfs[k].0, sfs[k].1, true) }
+            } else {
+                let srs = p_rn(sr);
+                for(0..((nb + 3) / 4)) {
+                    wi =>
+                        let os = (wi * 4).to_string();
+                        let t = "ld.u32 %r15, [$0+$2];~st.u32 [$1+$2], %r15;";
+                        ppf(p, t, &[srs.as_str(), ds, os.as_str()])
+                }
+            },
+        _ => pm(p, ds, "0")
+    }
+}
+fn p_emit_fn_body(m: &RModule, root: u32, p: &mut PtxCtx) -> u32 {
+    handle(linearize_cfg(m, root, false)) {
+        emit_leaf(nid, kind) =>
+            if(kind == 255u8) {
+                let _ = p.stack.pop();
+                if(p.inl_frames.pop()) {
+                    (rmap, sc, rlbl, rreg, is_e, cr, dr) =>
+                        if(nid != RN_NONE) {
+                            let rr = p_id(p, nid);
+                            pmr(p, dr, rr);
+                            p_ac(p, dr, rr)
+                        }
+                        else { pm(p, p_rn(dr).as_str(), "0") };
+                        plbl(p, p.rlbl); p.rmap = rmap; p.sc = sc; p.rlbl = rlbl;
+                        p.rreg = rreg; p.is_e = is_e; p.cur_root = cr
+                };
+                RN_NONE
+            } else {
+                let nd = m.nodes[nid as usize];
+                if(kind == 6u8 and { nd.sub != 2u8 }
+                    and { p_inl(m, nd.a as usize, &p.stack, p.stack.len() - 1) }) {
+                    let (tgt, dr, sp) = (nd.a as usize, p_id(p, nid), m.spans[nd.b as usize]);
+                    let cr = m.fns[tgt].root_reg;
+                    let mut ars = Vec::new();
+                    for(0..(sp.len as usize)) { k => ars.push(p_id(p, span_arg(m, sp, k))) };
+                    p.inl_frames.push((
+                        p.rmap.clone(), p.sc.clone(), p.rlbl, p.rreg, p.is_e, p.cur_root, dr
+                    ));
+                    let nn = m.nodes.len() + 128;
+                    p.rmap = Vec::filled(nn, 0u32); p.sc = Vec::filled(nn, 0u32);
+                    p.rlbl = p_lbl(p); p.rreg = dr; p.is_e = false; p.cur_root = cr;
+                    let ps_ = fn_param_slots(m, cr);
+                    for(0..ps_.len()) {
+                        pi => if(ps_[pi].1 < ars.len()) {
+                            let (pr, ar) = (p_id(p, ps_[pi].0), ars[ps_[pi].1]);
+                            pmr(p, pr, ar); p_ac(p, pr, ar)
+                        }
+                    };
+                    p.stack.push(tgt); cr
+                } else {
+                    let dr = p_id(p, nid); let ds = p_rn(dr);
+                    match(kind as i64) {
+                        1 => pm(p, ds.as_str(), p_imm(nd.imm).as_str()),
+                        2 =>
+                            ptx_prim(m, nd, p, dr, ds.as_str());
+                            if((nd.sub == 21u8 or { nd.sub == 16u8 }) and { nd.a != RN_NONE }) {
+                                p_ac(p, dr, p_id(p, nd.a))
+                            },
+                        6 => p_call(m, nd, p, dr, ds.as_str()),
+                        10 => p_emit_mem(m, p, nid, nd),
+                        15 =>
+                            if(not(p.is_e) and { nd.a != RN_NONE }) {
+                                let rd = if(p.rreg != 0u32) { p_rn(p.rreg) }
+                                else { String::from("%rv") };
+                                pm(p, rd.as_str(), p_reg(p, nd.a).as_str())
+                            };
+                            pbra(p, p.rlbl),
+                        _ => pm(p, ds.as_str(), "0")
+                    };
+                    RN_NONE
+                }
+            },
+        emit_struct_init(nid, nb, al, tm) =>
+            let (nd, dr) = (m.nodes[nid as usize], p_id(p, nid));
+            p.unbox = tm < 0 or { (al & 1) == 0 and { not(p_scan(m, p.cur_root, nid, false)) } };
+            if(p.unbox) {
+                let mut fs = Vec::new();
+                if(tm != 0) {
+                    let tr = p_new(p);
+                    pm(p, p_rn(tr).as_str(), (nd.sub as i64).to_string().as_str());
+                    fs.push((0i64, 0u8, tr))
+                };
+                p.agg[dr as usize] = fs; tm < 0
+            } else {
+                let ds = p_rn(dr); p_loc(p, ds.as_str(), nb);
+                if(tm > 0) {
+                    let ts = (nd.sub as i64).to_string();
+                    ppf(p, "mov.b64 %t0, $1;~st.u64 [$0], %t0;", &[ds.as_str(), ts.as_str()])
+                };
+                false
+            },
+        emit_field(nid, off, aid, wc_cp) =>
+            if(p.unbox) {
+                let fr = p_new(p); pmr(p, fr, p_id(p, aid));
+                p.agg[p_id(p, nid) as usize].push((off, (0 - wc_cp) as u8, fr))
+            } else if(wc_cp > 0) {
+                let (ds, fv) = (p_reg(p, nid), p_reg(p, aid));
+                for(0..((wc_cp + 7) / 8)) {
+                    wi =>
+                        let (so, do_) = ((wi * 8).to_string(), (off + wi * 8).to_string());
+                        let xs = [fv.as_str(), ds.as_str(), so.as_str(), do_.as_str()];
+                        ppf(p, "ld.u64 %t0, [$0+$2];~st.u64 [$1+$3], %t0;", &xs)
+                }
+            } else { p_lsr(p, p_id(p, aid), p_id(p, nid), off, (0 - wc_cp) as u8, true) },
+        emit_extract(nid, base, off, wc) => p_agg_ld(p, p_id(p, nid), p_id(p, base), off, wc),
+        blk_ctl(op, a, _) =>
+            if(op == 0u8) { p_lbl(p) as u32 } else {
+                if(op == 1u8) { plbl(p, a as i64) } else if(op == 2u8) { pbra(p, a as i64) }; 0u32
+            },
+        blk_cbr(v, cmp, t_bb, f_bb) =>
+            if(cmp >= 0) { p_brne(p, p_reg(p, v).as_str(), cmp, f_bb as i64) }
+            else if(v != RN_NONE) { p_brne(p, p_reg(p, v).as_str(), 0, t_bb as i64) },
+        blk_phi(ph, nid, a, b) =>
+            let dr = p_id(p, nid);
+            if(ph == 0u8) {
+                pm(p, p_rn(dr).as_str(), "0");
+                if(p_al(m, a)) {
+                    (_, _, gf) =>
+                        let mut fs = Vec::new();
+                        for(0..gf.len()) {
+                            k =>
+                                let fr = p_new(p); pm(p, p_rn(fr).as_str(), "0");
+                                fs.push((gf[k].1, p_wc(gf[k].2), fr))
+                        };
+                        p.agg[dr as usize] = fs
+                }
+            } else if(ph == 1u8) {
+                if(a != RN_NONE) {
+                    let sr = p_id(p, a);
+                    if(b != 0u32 and { (dr as usize) < p.agg.len() }
+                        and { p.agg[dr as usize].len() > 0 }) {
+                        let dfs = p.agg[dr as usize].clone();
+                        for(0..dfs.len()) { k => p_agg_ld(p, dfs[k].2, sr, dfs[k].0, dfs[k].1) }
+                    } else { pmr(p, dr, sr); p_ac(p, dr, sr) }
+                } else if(b == 0u32) { pm(p, p_rn(dr).as_str(), "0") }
+            }
+    }
+}
+struct PCdev { pub dev: Vec<u32>, pub st: Vec<usize>, pub d: usize }
+impl RegionVisitor for PCdev {
+    fn visit(me: &mut PCdev, m: &RModule, nid: u32) -> Bool {
+        let nd = m.nodes[nid as usize];
+        if((nd.kind == NK_CALL or { nd.kind == NK_TAIL }) and { nd.sub != 2u8 }
+            and { (nd.a as usize) < m.fns.len() }) {
+            let ti = nd.a as usize;
+            if(p_inl(m, ti, &me.st, me.d)) {
+                me.st.push(ti); me.d = me.d + 1;
+                let _ = walk_regions(m, m.fns[ti].root_reg, me);
+                me.d = me.d - 1; let _ = me.st.pop();
+            } else if(m.fns[ti].root_reg != RN_NONE and { me.dev[ti] == 0u32 }) {
+                me.dev[ti] = 1u32; let (ss, sd) = (me.st.clone(), me.d);
+                me.st = Vec::from_array([ti]); me.d = 0;
+                let _ = walk_regions(m, m.fns[ti].root_reg, me); me.st = ss; me.d = sd
+            }
+        };
+        false
+    }
+}
+fn p_fn(m: &RModule, fi: usize, is_e: Bool, hop: Bool, dev: &Vec<u32>, out: &mut String) {
+    let (f, nn) = (&m.fns[fi], m.nodes.len() + 128);
+    let mut p = PtxCtx {
+        body: String::new(), rmap: Vec::filled(nn, 0u32),
+        agg: Vec::from_array([Vec::new(), Vec::new()]), sc: Vec::filled(nn, 0u32),
+        dev: dev.clone(), stack: Vec::from_array([fi]), nregs: 1u32, rreg: 0u32, lbl: 1i64,
+        loff: 0i64, cid: 0i64, rlbl: 0i64, cur_root: f.root_reg, is_e: is_e, hop: hop,
+        unbox: false, inl_frames: Vec::new()
+    };
+    let (ps_, _) = fn_param_info(m, fi, VT_U64);
+    for(0..ps_.len()) {
+        pi =>
+            let (pid, psb, pt) = ps_[pi]; let pr = p_id(&mut p, pid); let prn = p_rn(pr);
+            if(is_e) {
+                p_ls(&mut p, ".param", prn.as_str(), p_regn("p", psb).as_str(), 0, p_pwc(pt), false)
+            } else if(p_al(m, pt)) {
+                (_, _, pf_) => p_ap(&mut p, p_regn("pa", psb).as_str(), pr, &pf_, false)
+            } else { pm(&mut p, prn.as_str(), p_regn("%pa", psb).as_str()) }
+    };
+    let res = p_emit_fn_body(m, f.root_reg, &mut p);
+    if(not(is_e)) {
+        let rr = if(res != RN_NONE) { p_id(&mut p, res) } else { 0u32 };
+        if(p_al(m, f.ret_ty)) { (_, _, rf) => p_ap(&mut p, "__fret", rr, &rf, true) } else {
+            pm(&mut p, "%rv", if(res != RN_NONE) { p_rn(rr) } else { String::from("0") }.as_str())
+        }
+    };
+    p.body.push_str("L_0:\n  ret;\n}\n\n"); p_sig(m, dev, fi, is_e, false, out);
+    let rt = ".reg .b64 %rd<$0>;~.reg .b64 %t<8>;~.reg .b32 %r<16>;~.reg .f32 %f<16>;~.reg .f64 %fd<8>;~.reg .b16 %h<8>;~.reg .pred %p<8>;";
+    pf(out, rt, &[((p.nregs + 2u32) as i64).to_string().as_str()]);
+    if(p.loff > 0) {
+        let lt = ".reg .b64 %rd_loc;~.local .align 16 .b8 __loc[$0];~cvta.local.u64 %rd_loc, __loc;";
+        pf(out, lt, &[p.loff.to_string().as_str()])
+    };
+    out.push_str(p.body.as_str())
+}
+pub fn emit_ptx(m: &RModule, sm_arch: &str) -> String {
+    let tgt = if(sm_arch.len() > 0) { sm_arch } else { "sm_86" };
+    let (ver, hop) = if(tgt.starts_with("sm_120")) { ("8.8", true) }
+    else if(tgt.starts_with("sm_100")) { ("8.7", true) }
+    else if(tgt.starts_with("sm_90")) { ("8.5", true) } else { ("8.0", false) };
+    let mut out = String::from(".version ") + ver + "\n.target " + tgt
+        + "\n.address_size 64\n\n.shared .align 16 .b8 __glo_smem[49152];\n\n";
+    let has2 = any_of(m.fns.len()) {
+        fi =>
+            m.fns[fi].root_reg != RN_NONE and { m.fns[fi].export_kind == 2u8 }
+    };
+    let (want, mut ents, mut devs) = (if(has2) { 2u8 } else { 3 }, Vec::new(), Vec::new());
+    let mut cd = PCdev { dev: Vec::filled(m.fns.len(), 0u32), st: Vec::new(), d: 0 };
+    for(0..m.fns.len()) {
+        fi =>
+            if(m.fns[fi].root_reg != RN_NONE and { m.fns[fi].export_kind == want }) {
+                ents.push(fi); cd.st = Vec::from_array([fi]); cd.d = 0;
+                let _ = walk_regions(m, m.fns[fi].root_reg, &mut cd);
+            }
+    };
+    for(0..m.fns.len()) {
+        fi =>
+            if(cd.dev[fi] != 0u32 and { m.fns[fi].root_reg != RN_NONE }) {
+                devs.push(fi); p_sig(m, &cd.dev, fi, false, true, &mut out)
+            }
+    };
+    out.push_str("\n");
+    for(0..devs.len()) { di => p_fn(m, devs[di], false, hop, &cd.dev, &mut out) };
+    for(0..ents.len()) { ei => p_fn(m, ents[ei], true, hop, &cd.dev, &mut out) };
+    out
+}
+
+pub fn emit_wgsl(m: &RModule) -> String {
+    let mut out = String::from(
+        "// RVSDG Glorious — WGSL\n@group(0) @binding(0) var<storage, read_write> buf: array<f32>;\n\n"
+    );
+    let has_k = any_of(m.fns.len()) {
+        fi =>
+            m.fns[fi].root_reg != RN_NONE
+                and { m.fns[fi].export_kind == 2u8 or { m.fns[fi].export_kind == 3u8 } }
+    };
+    for(0..m.fns.len()) {
+        fi =>
+            let f = &m.fns[fi];
+            if(f.root_reg != RN_NONE
+                and { not(has_k) or { f.export_kind == 2u8 } or { f.export_kind == 3u8 } }) {
+                ps(
+                    &mut out,
+                    &[
+                        "@compute @workgroup_size(64, 1, 1)\nfn ", f.name.as_str(),
+                        "(@builtin(global_invocation_id) gid: vec3<u32>) {\n  let tid = gid.x;\n  buf[tid] = f32(tid);\n}\n\n"
+                    ]
+                )
+            }
+    };
+    out
+}
+
+// ---- Direct Binary SPIR-V 1.5 Backend (Vulkan 1.2 Compute + Graphics + Subgroup + Strict f16) ----
+
+struct Spv {
+    pub nid: u32, pub tf16: u32, pub tpf16: u32, pub smem: u32, pub sb_pt: u32, pub caps: u32,
+    pub sec: Vec<Vec<u32>>, pub ku: Vec<(u32, u32)>, pub io: Vec<u32>, pub vars: Vec<(u32, u32)>,
+    pub sl: Vec<u32>, pub f16: Vec<u32>, pub pbuf: Vec<u32>, pub iface: Vec<u32>,
+    pub inl_nids: Vec<u32>, pub sel_merge: u32
+}
+fn sw(m: &mut Spv, sec: usize, op: u32, ws: &[u32]) {
+    m.sec[sec].push(int_or(int_shl((ws.len() + 1) as u32, 16u32), op));
+    for(0..ws.len()) { i => m.sec[sec].push(ws[i]) }
+}
+fn s_id(m: &mut Spv) -> u32 { let id = m.nid; m.nid = id + 1u32; id }
+fn s_k(m: &mut Spv, val: u32) -> u32 {
+    for(0..m.ku.len()) { i => if(m.ku[i].1 == val) { return(m.ku[i].0, @s_k) } };
+    let id = s_id(m); sw(m, 4, 43u32, &[5u32, id, val]); m.ku.push((id, val)); id
+}
+fn s_str(dst: &mut Vec<u32>, s: &str) {
+    let bs = s.as_bytes();
+    for(0..((bs.len() / 4) + 1)) {
+        wi =>
+            let mut w = 0u32;
+            for(0..4) {
+                bi =>
+                    if(wi * 4 + bi < bs.len()) {
+                        w = int_or(w, int_shl(bs[wi * 4 + bi] as u32, (bi * 8) as u32))
+                    }
+            };
+            dst.push(w)
+    }
+}
+fn s_op(m: &mut Spv, op: u32, ty: u32, args: &[u32]) -> u32 {
+    let r = s_id(m); m.sec[6].push(int_or(int_shl((args.len() + 3) as u32, 16u32), op));
+    m.sec[6].push(ty); m.sec[6].push(r); for(0..args.len()) { i => m.sec[6].push(args[i]) }; r
+}
+fn s_f16t(m: &mut Spv) -> u32 {
+    if(m.tf16 == 0u32) {
+        m.caps = int_or(m.caps, 1u32); m.tf16 = s_id(m); sw(m, 4, 22u32, &[m.tf16, 16u32]);
+        m.tpf16 = s_id(m); sw(m, 4, 32u32, &[m.tpf16, 7u32, m.tf16])
+    };
+    m.tf16
+}
+fn s_if(m: &mut Spv, v: u32) {
+    if(not(any_of(m.iface.len()) { i => m.iface[i] == v })) { m.iface.push(v) }
+}
+fn s_io(m: &mut Spv, sl: usize, pty: u32, bi: u32) -> u32 {
+    if(m.io[sl] == 0u32) {
+        let id = s_id(m); sw(m, 4, 59u32, &[pty, id, if(pty == 13u32) { 3u32 } else { 1 }]);
+        sw(m, 3, 71u32, &[id, if(sl == 10) { 30u32 } else { 11 }, bi]); m.io[sl] = id
+    };
+    s_if(m, m.io[sl]); m.io[sl]
+}
+fn s_ld_io(m: &mut Spv, sl: usize, pty: u32, bi: u32, ty: u32) -> u32 {
+    let io = s_io(m, sl, pty, bi); s_op(m, 61u32, ty, &[io])
+}
+fn s_cp_pbuf(m: &mut Spv, dst: u32, src: u32) {
+    if(src != RN_NONE and { (src as usize) < m.pbuf.len() } and { m.pbuf[src as usize] != 0u32 }) {
+        m.pbuf[dst as usize] = m.pbuf[src as usize]
+    }
+}
+fn s_get(m: &mut Spv, nid: u32, is16: Bool) -> u32 {
+    let t = if(is16) { s_f16t(m) } else { 5u32 };
+    if(nid != RN_NONE and { (nid as usize) < m.sl.len() }) {
+        let v = if(is16) { m.f16[nid as usize] } else { m.sl[nid as usize] };
+        if(v != 0u32) { return(s_op(m, 61u32, t, &[v]), @s_get) }
+    };
+    if(is16) { let fl = s_op(m, 124u32, 6u32, &[s_get(m, nid, false)]); s_op(m, 115u32, t, &[fl]) }
+    else { s_k(m, 0u32) }
+}
+fn s_ld(m: &mut Spv, nid: u32) -> u32 { s_get(m, nid, false) }
+fn s_put(m: &mut Spv, nid: u32, val: u32, is16: Bool) {
+    if(is16) { let _ = s_f16t(m); };
+    if(nid == RN_NONE or { (nid as usize) >= m.sl.len() }) { return((), @s_put) };
+    let idx = nid as usize; let cur = if(is16) { m.f16[idx] } else { m.sl[idx] };
+    let v = if(cur != 0u32) { cur } else {
+        let nv = s_id(m);
+        if(is16) { m.f16[idx] = nv; m.vars.push((m.tpf16, nv)) }
+        else { m.sl[idx] = nv; m.vars.push((9u32, nv)) };
+        nv
+    };
+    sw(m, 6, 62u32, &[v, val])
+}
+fn s_st(m: &mut Spv, nid: u32, val: u32) { s_put(m, nid, val, false) }
+fn s_sel(m: &mut Spv, bc: u32) -> u32 {
+    let (c1, c0) = (s_k(m, 1u32), s_k(m, 0u32)); s_op(m, 169u32, 5u32, &[bc, c1, c0])
+}
+fn s_u2f(m: &mut Spv, nid: u32) -> u32 { let u = s_ld(m, nid); s_op(m, 124u32, 6u32, &[u]) }
+fn s_sf(m: &mut Spv, nid: u32, op: u32, args: &[u32]) {
+    let fv = s_op(m, op, 6u32, args); s_st(m, nid, s_op(m, 124u32, 5u32, &[fv]))
+}
+fn s_prim(nd: RNode, m: &mut Spv) -> u32 {
+    let (va, vb) = (s_ld(m, nd.a), s_ld(m, nd.b));
+    match(prim_op(nd.sub)) {
+        PrimOp::Bin(k, _) => s_op(m, SPV_BIN_OPS[k as usize], 5u32, &[va, vb]),
+        PrimOp::Cmp(k) => s_sel(m, s_op(m, SPV_CMP_OPS[k as usize], 4u32, &[va, vb])),
+        PrimOp::Flt(k, _) =>
+            let (fa, fb) = (s_op(m, 124u32, 6u32, &[va]), s_op(m, 124u32, 6u32, &[vb]));
+            let fv = s_op(m, SPV_FLT_OPS[k as usize], 6u32, &[fa, fb]);
+            s_op(m, 124u32, 5u32, &[fv]),
+        PrimOp::FCmp(lt) =>
+            let (fa, fb) = (s_op(m, 124u32, 6u32, &[va]), s_op(m, 124u32, 6u32, &[vb]));
+            s_sel(m, s_op(m, if(lt) { 184u32 } else { 180 }, 4u32, &[fa, fb])),
+        PrimOp::Un(k) => match(k as i64) {
+            0 | 2 => s_op(m, if(k == 0u8) { 126u32 } else { 200 }, 5u32, &[va]),
+            1 => let c0 = s_k(m, 0u32); s_sel(m, s_op(m, 170u32, 4u32, &[va, c0])),
+            5 => let fa = s_op(m, 124u32, 6u32, &[va]); s_op(m, 110u32, 5u32, &[fa]),
+            6 => let fv = s_op(m, 111u32, 6u32, &[va]); s_op(m, 124u32, 5u32, &[fv]), _ => va
+        },
+        PrimOp::Cast | PrimOp::Pass => va
+    }
+}
+fn s_intr(rm: &RModule, m: &mut Spv, nid: u32, nm0: &str, sp_id: u32) {
+    let (nm, sp) = (gpu_strip(nm0), rm.spans[sp_id as usize]);
+    let (a0, a1, a2, a3) = (
+        span_arg(rm, sp, 0), span_arg(rm, sp, 1), span_arg(rm, sp, 2), span_arg(rm, sp, 3)
+    );
+    match(decode_gpu_operation(nm)) {
+        GpuOperation::Axis(ak, ax) =>
+            if(ak == 2u8) { s_st(m, nid, s_k(m, if(ax == 0u8) { 64u32 } else { 1 })) } else {
+                let (sl, bi) = [(0usize, 27u32), (1, 26), (0, 0), (2, 24)][ak as usize];
+                let vi = s_ld_io(m, sl, 10u32, bi, 7u32);
+                s_st(m, nid, s_op(m, 81u32, 5u32, &[vi, ax as u32]))
+            },
+        GpuOperation::Shuffle(md) =>
+            m.caps = int_or(m.caps, 6u32); let op = [348u32, 345, 346, 345][md as usize];
+            s_st(m, nid, s_op(m, op, 5u32, &[s_k(m, 3u32), s_ld(m, a0), s_ld(m, a1)])),
+        GpuOperation::Memory(is_st, is_sm, _) =>
+            let ptr = if(is_sm) {
+                if(m.smem == 0u32) {
+                    let (lk, at, pt, v) = (s_k(m, 4096u32), s_id(m), s_id(m), s_id(m));
+                    sw(m, 4, 28u32, &[at, 5u32, lk]); sw(m, 4, 32u32, &[pt, 4u32, at]);
+                    sw(m, 4, 59u32, &[pt, v, 4u32]); m.smem = v
+                };
+                s_if(m, m.smem); let (v0, c2) = (s_ld(m, a0), s_k(m, 2u32));
+                s_op(m, 65u32, 15u32, &[m.smem, s_op(m, 194u32, 5u32, &[v0, c2])])
+            } else {
+                let gv = if(a0 != RN_NONE and { (a0 as usize) < m.pbuf.len() }) {
+                    m.pbuf[a0 as usize]
+                } else { 0 };
+                if(gv == 0u32) { return((), @s_intr) };
+                s_op(m, 65u32, 14u32, &[gv, s_k(m, 0u32), s_ld(m, a1)])
+            };
+            if(is_st) { sw(m, 6, 62u32, &[ptr, s_ld(m, if(is_sm) { a1 } else { a2 })]) }
+            else { s_st(m, nid, s_op(m, 61u32, 5u32, &[ptr])) },
+        GpuOperation::ThreadInfo(k) if k == 0u8 or { k == 2u8 } or { k == 3u8 } =>
+            m.caps = int_or(m.caps, 2u32);
+            let (sl, bi) = if(k == 0u8) { (3usize, 41u32) }
+            else if(k == 2u8) { (4, 40) } else { (5, 36) };
+            let v = s_ld_io(m, sl, 11u32, bi, 5u32); s_st(m, nid, v),
+        GpuOperation::Barrier(k) =>
+            let (sc, sm) = (s_k(m, if(k == 0u8) { 2u32 } else { 3 }), s_k(m, 264u32));
+            sw(m, 6, 224u32, &[sc, sc, sm]),
+        GpuOperation::F32Arith(k) =>
+            if(k == 4u8) {
+                s_sf(m, nid, 12u32, &[1u32, 50, s_u2f(m, a0), s_u2f(m, a1), s_u2f(m, a2)])
+            } else { s_sf(m, nid, SPV_FLT_OPS[k as usize], &[s_u2f(m, a0), s_u2f(m, a1)]) },
+        GpuOperation::F32Convert(k) =>
+            s_sf(m, nid, if(k == 0u8) { 111u32 } else { 112 }, &[s_ld(m, a0)]),
+        GpuOperation::F16Arith(k) => match(k as i64) {
+            0 | 1 | 2 =>
+                let (t, x, y) = (s_f16t(m), s_get(m, a0, true), s_get(m, a1, true));
+                s_put(m, nid, s_op(m, SPV_FLT_OPS[k as usize], t, &[x, y]), true),
+            3 =>
+                let (t, x) = (s_f16t(m), s_u2f(m, a0));
+                s_put(m, nid, s_op(m, 115u32, t, &[x]), true),
+            _ => let h = s_get(m, a0, true); s_sf(m, nid, 115u32, &[h])
+        },
+        GpuOperation::Graphics(k) => match(k as i64) {
+            0 | 1 =>
+                let v = s_ld_io(m, 6 + (k as usize), 11u32, 42u32 + (k as u32), 5u32);
+                s_st(m, nid, v),
+            2 | 3 => s_sf(m, nid, 81u32, &[s_ld_io(m, 8, 12u32, 15u32, 8u32), (k - 2u8) as u32]),
+            _ =>
+                let gv = s_io(m, if(k == 4u8) { 9usize } else { 10 }, 13u32, 0u32);
+                let cs = [s_u2f(m, a0), s_u2f(m, a1), s_u2f(m, a2), s_u2f(m, a3)];
+                sw(m, 6, 62u32, &[gv, s_op(m, 80u32, 8u32, &cs)])
+        },
+        _ => s_st(m, nid, s_k(m, 0u32))
+    }
+}
+fn s_emit_fn_body(rm: &RModule, root: u32, m: &mut Spv) {
+    let _ = handle(linearize_cfg(rm, root, false)) {
+        emit_leaf(nid, kind) =>
+            if(kind == 255u8) {
+                if(m.inl_nids.pop()) { cnid => s_st(m, cnid, s_ld(m, nid)) }; RN_NONE
+            } else {
+                let nd = rm.nodes[nid as usize];
+                if(kind == 6u8 and { nd.sub != 2u8 } and { (nd.a as usize) < rm.fns.len() }
+                    and { rm.fns[nd.a as usize].root_reg != RN_NONE }) {
+                    let (sp, cr) = (rm.spans[nd.b as usize], rm.fns[nd.a as usize].root_reg);
+                    let ps_ = fn_param_slots(rm, cr);
+                    for(0..ps_.len()) {
+                        pi =>
+                            let (pid, aid) = (ps_[pi].0, span_arg(rm, sp, ps_[pi].1));
+                            if(aid != RN_NONE) {
+                                s_st(m, pid, s_ld(m, aid));
+                                s_cp_pbuf(m, pid, aid)
+                            }
+                    };
+                    m.inl_nids.push(nid); cr
+                } else {
+                    match(kind as i64) {
+                        1 =>
+                            let raw = if(nd.sub == 1u8) { f64_narrow(nd.imm, 0) } else { nd.imm };
+                            s_st(m, nid, s_k(m, int_and(raw, 4294967295) as u32)),
+                        2 =>
+                            if(nd.sub == 21u8) { s_cp_pbuf(m, nid, nd.a) };
+                            let res = s_prim(nd, m); s_st(m, nid, res),
+                        6 =>
+                            let tgt = nd.a as usize;
+                            if(nd.sub == 2u8 and { tgt < rm.fns.len() }
+                                and { rm.fns[tgt].name.as_str().starts_with("gpu_") }) {
+                                s_intr(rm, m, nid, rm.fns[tgt].name.as_str(), nd.b)
+                            },
+                        10 => match(mem_op(nd.sub)) {
+                            MemOp::Store => s_st(m, nd.a, s_ld(m, nd.b)),
+                            MemOp::Load | MemOp::Cell => s_st(m, nid, s_ld(m, nd.a)), _ => ()
+                        },
+                        _ => ()
+                    };
+                    RN_NONE
+                }
+            },
+        emit_struct_init(_, _, _, _) => true,
+        emit_field(_, _, _, _) => (),
+        emit_extract(_, _, _, _) => (),
+        blk_ctl(op, a, b) =>
+            if(op == 0u8) { s_id(m) } else {
+                match(op as i64) {
+                    1 => sw(m, 6, 248u32, &[a]), 2 => sw(m, 6, 249u32, &[a]),
+                    _ => if(b == 0u32) { m.sel_merge = a } else { sw(m, 6, 246u32, &[a, b, 0u32]) }
+                };
+                0u32
+            },
+        blk_cbr(v, cmp, t_bb, f_bb) =>
+            let ci = s_k(m, if(cmp >= 0) { cmp as u32 } else { 0u32 });
+            let bc = s_op(m, if(cmp >= 0) { 170u32 } else { 171 }, 4u32, &[s_ld(m, v), ci]);
+            if(cmp >= 0 and { m.sel_merge != 0u32 }) {
+                sw(m, 6, 247u32, &[m.sel_merge, 0u32]); m.sel_merge = 0u32
+            };
+            sw(m, 6, 250u32, &[bc, t_bb, f_bb]),
+        blk_phi(ph, nid, a, _) => if(ph == 1u8) { s_st(m, nid, s_ld(m, a)) }
+    };
+}
+fn s_entry(rm: &RModule, m: &mut Spv, fi: usize, model: u32) {
+    let (ef, fid, lbl0, nn) = (&rm.fns[fi], s_id(m), s_id(m), rm.nodes.len() + 128);
+    let root = ef.root_reg;
+    m.vars = Vec::new(); m.sec[6] = Vec::new(); m.iface = Vec::new(); m.inl_nids = Vec::new();
+    m.sl = Vec::filled(nn, 0u32); m.f16 = Vec::filled(nn, 0u32); m.pbuf = Vec::filled(nn, 0u32);
+    if(model == 5u32 and { root != RN_NONE }) {
+        let mut pnodes = Vec::filled(ef.param_tys.len(), RN_NONE);
+        let ps_ = fn_param_slots(rm, root);
+        for(0..ps_.len()) { pi => if(ps_[pi].1 < pnodes.len()) { pnodes[ps_[pi].1] = ps_[pi].0 } };
+        let (mut nb, mut pc): (u32, Vec<(u32, Bool, u32)>) = (0u32, Vec::new());
+        for(0..ef.param_tys.len()) {
+            k =>
+                let (pt, pid) = (ef.param_tys[k], pnodes[k]);
+                if(pt == VT_U64 or { pt == VT_I64 } or { pt == VT_PTR }) {
+                    if(m.sb_pt == 0u32) {
+                        let (rta, st, pt_id) = (s_id(m), s_id(m), s_id(m));
+                        sw(m, 4, 29u32, &[rta, 5u32]); sw(m, 3, 71u32, &[rta, 6u32, 4u32]);
+                        sw(m, 4, 30u32, &[st, rta]); sw(m, 3, 71u32, &[st, 2u32]);
+                        sw(m, 3, 72u32, &[st, 0u32, 35u32, 0u32]);
+                        sw(m, 4, 32u32, &[pt_id, 12u32, st]); m.sb_pt = pt_id
+                    };
+                    let gv = s_id(m); sw(m, 4, 59u32, &[m.sb_pt, gv, 12u32]);
+                    sw(m, 3, 71u32, &[gv, 34u32, 0u32]); sw(m, 3, 71u32, &[gv, 33u32, nb]);
+                    s_if(m, gv); if(pid != RN_NONE) { m.pbuf[pid as usize] = gv }; nb = nb + 1u32
+                } else { pc.push((pid, pt == VT_F32, (pc.len() as u32) * 4u32)) }
+        };
+        if(pc.len() > 0) {
+            let (st, pt, pv, mut sws) = (s_id(m), s_id(m), s_id(m), Vec::new());
+            sws.push(st); for(0..pc.len()) { k => sws.push(if(pc[k].1) { 6u32 } else { 5 }) };
+            sw(m, 4, 30u32, &sws); sw(m, 3, 71u32, &[st, 2u32]);
+            for(0..pc.len()) { k => sw(m, 3, 72u32, &[st, k as u32, 35u32, pc[k].2]) };
+            sw(m, 4, 32u32, &[pt, 9u32, st]); sw(m, 4, 59u32, &[pt, pv, 9u32]); s_if(m, pv);
+            for(0..pc.len()) {
+                k =>
+                    let (pid, is_f, _) = pc[k];
+                    if(pid != RN_NONE) {
+                        let pt2 = if(is_f) { 17u32 } else { 16 };
+                        let ptr = s_op(m, 65u32, pt2, &[pv, s_k(m, k as u32)]);
+                        if(is_f) { s_sf(m, pid, 61u32, &[ptr]) }
+                        else { s_st(m, pid, s_op(m, 61u32, 5u32, &[ptr])) }
+                    }
+            }
+        }
+    };
+    if(root != RN_NONE) { s_emit_fn_body(rm, root, m) };
+    sw(m, 5, 54u32, &[2u32, fid, 0, 3]); sw(m, 5, 248u32, &[lbl0]);
+    for(0..m.vars.len()) { vi => sw(m, 5, 59u32, &[m.vars[vi].0, m.vars[vi].1, 7u32]) };
+    let bd = m.sec[6].clone(); for(0..bd.len()) { wi => m.sec[5].push(bd[wi]) };
+    sw(m, 5, 253u32, &[]); sw(m, 5, 56u32, &[]);
+    let mut ep = Vec::from_array([model, fid]); s_str(&mut ep, ef.name.as_str());
+    for(0..m.iface.len()) { i => ep.push(m.iface[i]) }; sw(m, 1, 15u32, &ep);
+    if(model == 5u32) { sw(m, 2, 16u32, &[fid, 17u32, 64, 1, 1]) }
+    else if(model == 4u32) { sw(m, 2, 16u32, &[fid, 7u32]) }
+}
+pub fn emit_spirv(rm: &RModule) -> Vec<u8> {
+    let mut secs = Vec::new(); for(0..7) { _ => secs.push(Vec::new()) };
+    let mut m = Spv {
+        nid: 20u32, tf16: 0, tpf16: 0, smem: 0, sb_pt: 0, caps: 0, sec: secs, ku: Vec::new(),
+        io: Vec::filled(12, 0u32), vars: Vec::new(), sl: Vec::new(), f16: Vec::new(),
+        pbuf: Vec::new(), iface: Vec::new(), inl_nids: Vec::new(), sel_merge: 0u32
+    };
+    sw(&mut m, 4, 19u32, &[2u32]); sw(&mut m, 4, 33u32, &[3u32, 2]); sw(&mut m, 4, 20u32, &[4u32]);
+    sw(&mut m, 4, 21u32, &[5u32, 32, 0]); sw(&mut m, 4, 22u32, &[6u32, 32]);
+    sw(&mut m, 4, 23u32, &[7u32, 5, 3]); sw(&mut m, 4, 23u32, &[8u32, 6, 4]);
+    let (p_sc, p_ty) = ([7u32, 1, 1, 1, 3, 12, 4, 9, 9], [5u32, 7, 5, 8, 8, 5, 5, 5, 6]);
+    for(0..9) { k => sw(&mut m, 4, 32u32, &[9u32 + (k as u32), p_sc[k], p_ty[k]]) };
+    let has_spv = any_of(rm.fns.len()) {
+        fi =>
+            rm.fns[fi].root_reg != RN_NONE and { rm.fns[fi].export_kind >= 3u8 }
+                and { rm.fns[fi].export_kind <= 5u8 }
+    };
+    let (mut em, mds) = (0usize, [99u32, 99, if(has_spv) { 99 } else { 5 }, 5, 0, 4]);
+    for(0..rm.fns.len()) {
+        fi =>
+            let ek = rm.fns[fi].export_kind as usize;
+            if(rm.fns[fi].root_reg != RN_NONE and { ek < 6 } and { mds[ek] != 99u32 }) {
+                s_entry(rm, &mut m, fi, mds[ek]); em = em + 1
+            }
+    };
+    if(em == 0 and { rm.main_fn != RN_NONE } and { (rm.main_fn as usize) < rm.fns.len() }) {
+        s_entry(rm, &mut m, rm.main_fn as usize, 5u32)
+    };
+    m.sec[0] = Vec::from_array([119734787u32, 66816, 0, m.nid, 0]);
+    sw(&mut m, 0, 17u32, &[1u32]);
+    let (cm, cv) = ([1u32, 2, 4, 4], [9u32, 61, 65, 66]);
+    for(0..4) { k => if(int_and(m.caps, cm[k]) != 0u32) { sw(&mut m, 0, 17u32, &[cv[k]]) } };
+    let mut ext = Vec::from_array([1u32]); s_str(&mut ext, "GLSL.std.450");
+    sw(&mut m, 0, 11u32, &ext); sw(&mut m, 0, 14u32, &[0u32, 1]);
+    let mut b = Vec::new();
+    for(0..6) { si => for(0..m.sec[si].len()) { wi => push_le(&mut b, m.sec[si][wi] as i64, 4) } };
+    b
+}

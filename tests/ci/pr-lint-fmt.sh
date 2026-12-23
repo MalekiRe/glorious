@@ -152,7 +152,7 @@ ensure_fmt_bin() {
 is_excluded_fixture() {
     local rel=$1
     case "$rel" in
-        tests/ci/errcases/*|*/tests/ci/errcases/*|packages/tools/*/test/*|*_broken.glorious)
+        tests/ci/errcases/*|*/tests/ci/errcases/*|packages/tools/*/test/*|compiler/rvsdg/tests_redteam/*|*_broken.glorious)
             return 0
             ;;
         *)

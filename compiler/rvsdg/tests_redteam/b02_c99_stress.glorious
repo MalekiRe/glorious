@@ -1,0 +1,84 @@
+// Multi-backend C99 stress test: must compile cleanly with `clang -O2 -Wall -Werror` (zero warnings)
+// and produce identical stdout to `native`!
+use std::vec::{Vec};
+
+enum Expr {
+    Num(i64),
+    Neg(i64),
+    Pair(i64, i64),
+}
+
+struct Point { pub x: i64, pub y: i64 }
+
+effect Bias { [1, 1] bias(x: i64) -> i64 }
+
+fn is_even(n: i64) -> Bool {
+    if(n == 0) { true } else { is_odd(n - 1) }
+}
+fn is_odd(n: i64) -> Bool {
+    if(n == 0) { false } else { is_even(n - 1) }
+}
+
+fn fact(n: i64) -> i64 {
+    if(n <= 1) { 1 } else { n * fact(n - 1) }
+}
+
+fn apply_fn(x: i64, f: fn(i64) -> i64) -> i64 { f(x) }
+
+fn eval_expr(e: &Expr) -> i64 {
+    match(e) {
+        Expr::Num(n) => *n,
+        Expr::Neg(n) => 0 - (*n),
+        Expr::Pair(a, b) => (*a) * 10 + (*b)
+    }
+}
+
+fn main() -> () / Console {
+    // 1. INT64_MIN & UINT64_MAX (C99 literal edge case: -9223372036854775808LL!)
+    let imin: i64 = -9223372036854775807 - 1;
+    let umax: u64 = 18446744073709551615u64;
+    println(String::from("limits=") + (imin / 2).to_string().as_str() + "," + ((umax / 2u64) as i64).to_string().as_str());
+
+    // 2. Structs, enums & multi-arm match
+    let pt = Point { x: 11, y: 22 };
+    let e1 = Expr::Num(5);
+    let e2 = Expr::Neg(7);
+    let e3 = Expr::Pair(3, 4);
+    println(String::from("adt=") + (pt.x + pt.y).to_string().as_str()
+        + "," + eval_expr(&e1).to_string().as_str()
+        + "," + eval_expr(&e2).to_string().as_str()
+        + "," + eval_expr(&e3).to_string().as_str());
+
+    // 3. Vec heap alloc & realloc growth (push > initial capacity)
+    let mut v: Vec<i64> = Vec::new();
+    for(0..32) { i => v.push((i as i64) * 3) };
+    let mut vsum = 0i64;
+    for(0..v.len()) { i => vsum = vsum + v[i] };
+    // 3 * (31*32/2) = 3 * 496 = 1488
+    println(String::from("vec=") + (v.len() as i64).to_string().as_str() + "," + vsum.to_string().as_str());
+
+    // 4. Closures capturing local
+    let k = 15i64;
+    let c_res = apply_fn(7, fn(x: i64) -> i64 { x * 2 + k }); // 29
+    println(String::from("clo=") + c_res.to_string().as_str());
+
+    // 5. Effects (handle/perform)
+    let eff_r = handle ({
+        bias(10) + bias(20)
+    }) {
+        r => r,
+        bias(x, k) => k(x + 5)
+    };
+    println(String::from("eff=") + eff_r.to_string().as_str());
+
+    // 6. Recursion & mutual recursion
+    println(String::from("rec=") + fact(6).to_string().as_str()
+        + "," + (if(is_even(12)) { "T" } else { "F" })
+        + "," + (if(is_odd(13)) { "T" } else { "F" }));
+
+    // 7. String ops
+    let mut s = String::from("hello");
+    s.push_str("_c99");
+    let eq_ok = s.as_str() == "hello_c99";
+    println(String::from("str=") + s.as_str() + ":" + (s.len() as i64).to_string().as_str() + ":" + (if(eq_ok) { "T" } else { "F" }))
+}

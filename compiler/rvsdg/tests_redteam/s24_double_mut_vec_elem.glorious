@@ -1,0 +1,14 @@
+// Soundness test s24: Double &mut borrow of same Vec element in a call (MUST FAIL E0303!)
+use std::vec::{Vec};
+
+fn alias_mut(a: &mut i64, b: &mut i64) -> i64 {
+    *a = 1;
+    *b = 2;
+    *a + *b
+}
+
+fn main() -> () / Console {
+    let mut v: Vec<i64> = Vec::from_array([10, 20]);
+    let r = alias_mut(&mut v[0], &mut v[0]);
+    println(r.to_string())
+}

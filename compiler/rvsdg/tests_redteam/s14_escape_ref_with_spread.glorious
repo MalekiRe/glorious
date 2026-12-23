@@ -1,0 +1,13 @@
+// Soundness test s14: Escaping &local through with_spread_ref (MUST FAIL E0304!)
+fn escape_spread(out: &mut &i64) {
+    let t = (42i64, 99i64);
+    with_spread_ref(&t, fn(h: &i64, _r: &(i64,)) {
+        *out = h
+    })
+}
+fn main() -> () / Console {
+    let g = 1i64;
+    let mut r = &g;
+    escape_spread(&mut r);
+    println((*r).to_string())
+}

@@ -1,0 +1,12 @@
+// Soundness test s17: Simultaneous aliasing &mut borrows of the SAME local/field in a call (MUST FAIL E0303!)
+struct Pair { pub a: i64, pub b: i64 }
+fn alias_mut(x: &mut i64, y: &mut i64) -> i64 {
+    *x = 1;
+    *y = 2;
+    *x + *y
+}
+fn main() -> () / Console {
+    let mut p = Pair { a: 10, b: 20 };
+    let r = alias_mut(&mut p.a, &mut p.a);
+    println(r.to_string())
+}

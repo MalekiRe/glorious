@@ -1,0 +1,15 @@
+// Soundness s42: use-after-move when a non-copy `String` is moved/consumed
+// inside a closure capture and also used afterwards in the enclosing scope.
+// MUST FAIL `rvsdg_cc check` with E0302.
+
+fn consume(s: String) -> usize {
+    s.len()
+}
+
+fn main() / Console {
+    let s = String::from("owned");
+    let c = fn() -> usize { consume(s) };
+    let a = c();
+    let b = s.len();
+    println((a + b).to_string());
+}

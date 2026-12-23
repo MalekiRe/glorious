@@ -1,0 +1,10 @@
+// Soundness test s21: Closure inside loop mutating outer var while outer immutable ref is still used after loop (MUST FAIL E0303!)
+fn main() -> () / Console {
+    let mut x = 10i64;
+    let r = &x;
+    for(0..3) { _ =>
+        let f = fn() { x = x + 1 };
+        f()
+    };
+    println((*r).to_string())
+}

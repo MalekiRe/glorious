@@ -1,0 +1,17 @@
+// Soundness s72: returning `&local` smuggled through a generic method call (`h.id(&local)`)
+// MUST FAIL `rvsdg_cc check` with E0304.
+
+struct Helper {}
+impl Helper {
+    pub fn id<T>(self: &Helper, x: T) -> T { x }
+}
+
+fn bad() -> &i64 {
+    let h = Helper {};
+    let local = 42i64;
+    h.id(&local)
+}
+
+fn main() / Console {
+    println((*bad()).to_string());
+}

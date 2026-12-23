@@ -1,0 +1,11 @@
+// Soundness test s35: Use-after-move through a struct field (partial move of non-copy String, then moving whole struct) (MUST FAIL E0302!)
+struct Pair { pub s: String, pub n: i64 }
+
+fn eat_pair(p: Pair) -> i64 { (p.s.len() as i64) + p.n }
+
+fn main() -> () / Console {
+    let p = Pair { s: String::from("hello"), n: 5 };
+    let moved_s = p.s;
+    let tot = eat_pair(p);
+    println(((moved_s.len() as i64) + tot).to_string())
+}

@@ -1,0 +1,12 @@
+// Soundness test s22: Escaping &local via `defer` storing into outer `&mut &i64` (MUST FAIL E0304!)
+fn escape_defer(out: &mut &i64) {
+    let x = 42i64;
+    defer { *out = &x };
+    ()
+}
+fn main() -> () / Console {
+    let g = 1i64;
+    let mut r = &g;
+    escape_defer(&mut r);
+    println((*r).to_string())
+}

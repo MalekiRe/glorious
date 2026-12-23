@@ -1,0 +1,51 @@
+// Multi-backend WASM + GPU (SPIR-V 1.6, WGSL, PTX 8.0) compute kernel stress test.
+// Pure standalone (no stdlib deps) so it runs on native, run (VM), x86, c, wasm, spirv, wgsl, and ptx!
+// Returns 0 if all compute checks pass, or non-zero bitmask on failure.
+
+fn poly_hash(seed: i64, iters: i64) -> i64 {
+    let mut h = seed;
+    let mut i = 0i64;
+    while({ i < iters }) {
+        let term = ((h * 31) ^ (i * 17)) + (h & 255);
+        h = if((term & 1) == 0) { term + 3 } else { term - 1 };
+        i = i + 1
+    };
+    h
+}
+
+fn dot_arr() -> i64 {
+    let a: [i64; 4] = [2, 3, 5, 7];
+    let b: [i64; 4] = [11, 13, 17, 19];
+    let mut acc = 0i64;
+    let mut i = 0i64;
+    while({ i < 4 }) {
+        acc = acc + a[i] * b[i];
+        i = i + 1
+    };
+    acc // 22 + 39 + 85 + 133 = 279
+}
+
+fn float_step(x: f64, y: f64) -> i64 {
+    let r = (x * y + 1.5) / 2.0 - 0.25; // (4.0*3.0 + 1.5)/2.0 - 0.25 = 6.75 - 0.25 = 6.5
+    (r * 2.0) as i64 // 13
+}
+
+fn branch_score(k: i64) -> i64 {
+    match(k) {
+        0 => 10,
+        1 => 20,
+        2 => 30,
+        _ => 40
+    }
+}
+
+fn main() -> i64 {
+    let mut fail = 0i64;
+    let h = poly_hash(7, 8);
+    // Deterministic check: poly_hash(7, 8) == poly_hash(7, 8) and non-zero
+    if(h == 0 or { h != poly_hash(7, 8) }) { fail = fail | 1 };
+    if(dot_arr() != 279) { fail = fail | 2 };
+    if(float_step(4.0, 3.0) != 13) { fail = fail | 4 };
+    if(branch_score(0) + branch_score(1) + branch_score(2) + branch_score(9) != 100) { fail = fail | 8 };
+    fail
+}

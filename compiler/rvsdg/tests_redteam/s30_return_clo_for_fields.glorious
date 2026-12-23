@@ -1,0 +1,16 @@
+// Soundness test s30: Returning a closure that captures a `for_fields` reference to a local struct (MUST FAIL E0304!)
+struct S { pub a: i64 }
+
+fn escape_ff_clo() -> fn() -> i64 {
+    let s = S { a: 42 };
+    let mut f = fn() -> i64 { 0 };
+    for_fields(&s) { _nm, v =>
+        f = fn() -> i64 { *v }
+    };
+    f
+}
+
+fn main() -> () / Console {
+    let g = escape_ff_clo();
+    println(g().to_string())
+}

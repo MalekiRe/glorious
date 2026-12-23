@@ -1,0 +1,68 @@
+// Round 4 - r4_08: Comptime/reflect + auto-derive (empty impl Debug/Eq/Clone) torture
+// for_variants_mut mutating multi-field enum variants, auto-derived Debug/Eq/Clone on nested struct + enum + generic wrapper,
+// and with_spread_ref with block expressions.
+struct Leaf { pub id: i64, pub name: String }
+impl Clone for Leaf {}
+impl Eq for Leaf {}
+impl Debug for Leaf {}
+
+enum Shape {
+    Dot,
+    Pair(i64, i64),
+    Labeled(Leaf),
+}
+impl Clone for Shape {}
+impl Eq for Shape {}
+impl Debug for Shape {}
+
+struct Container<T> { pub tag: i64, pub item: T }
+
+fn main() -> () / Console {
+    // 1. Auto-derived Clone / Eq / Debug on nested struct & enum
+    let l1 = Leaf { id: 7, name: String::from("ok") };
+    let l2 = l1.clone();
+    let eq_l = l1 == l2;
+
+    let s1 = Shape::Labeled(l1);
+    let s2 = s1.clone();
+    let eq_s = s1 == s2;
+    let s3 = Shape::Pair(3, 4);
+    let ne_s = s1 == s3;
+    println(String::from("derive_eq=")
+        + (if(eq_l) { "T" } else { "F" })
+        + (if(eq_s) { "T" } else { "F" })
+        + (if(ne_s) { "T" } else { "F" }));
+
+    // 2. for_variants_mut on multi-field enum variant
+    let mut sh = Shape::Pair(10, 20);
+    for_variants_mut(&mut sh) { vn, payload =>
+        if(vn == "Pair") {
+            payload.0 = payload.0 + 5;
+            payload.1 = payload.1 + 7
+        }
+    };
+    let pair_res = match(&sh) {
+        Shape::Pair(a, b) => (*a) * 100 + (*b), // Expected: 1527
+        _ => -1
+    };
+    println(String::from("fvm_pair=") + pair_res.to_string().as_str());
+
+    // 3. Generic wrapper with for_fields
+    let c = Container { tag: 55, item: Leaf { id: 9, name: String::from("z") } };
+    let mut fcnt = 0i64;
+    for_fields(&c) { _nm, _v => fcnt = fcnt + 1 };
+    println(String::from("gen_ff=") + fcnt.to_string().as_str());
+
+    // 4. with_spread_ref with block body & arm-block form
+    let tup = (10i64, 20i64, 30i64);
+    let sp1 = with_spread_ref(&tup, fn(h: &i64, rest: &(i64, i64)) -> i64 {
+        let a = *h;
+        let b = rest.0 + rest.1;
+        a + b
+    });
+    let sp2 = with_spread_ref(&tup) { h, r =>
+        let base = *h;
+        base + r.0 + r.1
+    };
+    println(String::from("spread=") + sp1.to_string().as_str() + "," + sp2.to_string().as_str())
+}

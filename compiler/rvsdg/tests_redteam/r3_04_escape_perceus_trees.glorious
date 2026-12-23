@@ -1,0 +1,86 @@
+// Round 3 - Escape analysis / stack promotion & Perceus stress:
+// Returning structs from if/match/loops, pushing newly constructed structs from inside a loop into an outer Vec,
+// clobbering stack between creation and use, and deep binary tree allocation & rebuilding.
+use std::vec::{Vec};
+use std::boxed::{Box};
+
+struct Item { pub id: i64, pub tag: i64, pub label: String }
+
+fn clobber_stack(depth: i64) -> i64 {
+    let buf: [i64; 32] = [999999; 32];
+    if(depth <= 0) { buf[0] } else { clobber_stack(depth - 1) + (buf[15] & 1) }
+}
+
+fn make_from_branch(flag: Bool, k: i64) -> Item {
+    if(flag) {
+        let a = Item { id: k, tag: k * 2, label: String::from("yes") };
+        a
+    } else {
+        match(k) {
+            0 => Item { id: 0, tag: 0, label: String::from("zero") },
+            _ => Item { id: k, tag: -k, label: String::from("other") }
+        }
+    }
+}
+
+fn fill_vec_in_loop(n: i64) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    let mut i = 0i64;
+    while({ i < n }) {
+        let it = Item { id: i, tag: i * 10, label: i.to_string() };
+        out.push(it);
+        i = i + 1
+    };
+    out
+}
+
+enum Tree {
+    Leaf(i64),
+    Node(i64, Box<Tree>, Box<Tree>)
+}
+
+fn build_tree(depth: i64, val: i64) -> Tree {
+    if(depth <= 0) { Tree::Leaf(val) }
+    else {
+        Tree::Node(
+            val,
+            Box::new(build_tree(depth - 1, val * 2 + 1)),
+            Box::new(build_tree(depth - 1, val * 2 + 2))
+        )
+    }
+}
+
+fn rebuild_tree(t: &Tree) -> Tree {
+    match(t) {
+        Tree::Leaf(v) => Tree::Leaf(*v + 1),
+        Tree::Node(v, l, r) => Tree::Node(*v + 1, Box::new(rebuild_tree(Box::as_ref(l))), Box::new(rebuild_tree(Box::as_ref(r))))
+    }
+}
+
+fn sum_tree(t: &Tree) -> i64 {
+    match(t) {
+        Tree::Leaf(v) => *v,
+        Tree::Node(v, l, r) => *v + sum_tree(Box::as_ref(l)) + sum_tree(Box::as_ref(r))
+    }
+}
+
+fn main() -> () / Console {
+    let b1 = make_from_branch(true, 7);
+    let b2 = make_from_branch(false, 5);
+    let xs = fill_vec_in_loop(20);
+    let _ = clobber_stack(20);
+
+    let mut vsum = 0i64;
+    for(0..xs.len()) { i => vsum = vsum + xs[i].id + xs[i].tag + (xs[i].label.len() as i64) };
+    // sum(i=0..19) (i + 10*i) = 11 * 190 = 2090; label lens: 10*1 + 10*2 = 30 => 2120
+    println(String::from("esc=") + b1.id.to_string().as_str() + "," + b1.tag.to_string().as_str() + ":" + b1.label.as_str()
+        + " " + b2.id.to_string().as_str() + "," + b2.tag.to_string().as_str() + ":" + b2.label.as_str()
+        + " vsum=" + vsum.to_string().as_str());
+
+    let t1 = build_tree(9, 1);
+    let s1 = sum_tree(&t1);
+    let t2 = rebuild_tree(&t1);
+    let s2 = sum_tree(&t2);
+    // depth 9 => 2^10 - 1 = 1023 nodes => s2 - s1 == 1023
+    println(String::from("tree_diff=") + (s2 - s1).to_string().as_str())
+}

@@ -1,0 +1,56 @@
+// Round 5 - r5_03:
+// (a) 250-level deep nested handle / @label frames (catches 212-frame @__rv_bss TLS buffer overflow!)
+// (b) Inner fiber handler (non-tail resume) nested inside outer tail-resumptive handler for the SAME effect
+//     (catches rv_perform checking frame stack before fiber stack!).
+effect Depth { [1, 1] bump(x: i64) -> i64 }
+effect Shadow { [0, 1] ask(x: i64) -> i64 }
+
+fn deep_labels(n: i64) -> i64 {
+    if(n <= 0) { 0 }
+    else {
+        @step {
+            let sub = deep_labels(n - 1);
+            if(sub < 0) { @step(-1) };
+            sub + 1
+        }
+    }
+}
+
+fn deep_handles(n: i64) -> i64 {
+    if(n <= 0) { bump(0) }
+    else {
+        handle ({
+            deep_handles(n - 1) + 1
+        }) {
+            r => r,
+            bump(x, k) => k(x + 1)
+        }
+    }
+}
+
+fn fiber_inside_tail_same_eff() -> i64 {
+    // Outer is tail-resumptive (+1000); inner is a fiber handler (non-tail: 1 + k(x * 2)).
+    // Performing `ask(10)` inside inner MUST hit the INNER fiber handler -> 1 + 20 = 21,
+    // NOT bypass it to hit the outer tail-resumptive handler (1010)!
+    handle ({
+        handle ({
+            ask(10)
+        }) {
+            r => r,
+            ask(x, k) => 1 + k(x * 2)
+        }
+    }) {
+        r => r,
+        ask(x, k) => k(x + 1000)
+    }
+}
+
+fn main() -> () / Console {
+    let dl = deep_labels(250);
+    let dh = deep_handles(250);
+    let fs = fiber_inside_tail_same_eff();
+    // Expected: deep_lbl=250 deep_hdl=251 fib_shadow=21
+    println(String::from("deep_lbl=") + dl.to_string().as_str()
+        + " deep_hdl=" + dh.to_string().as_str()
+        + " fib_shadow=" + fs.to_string().as_str())
+}

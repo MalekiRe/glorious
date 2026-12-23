@@ -1,0 +1,13 @@
+// Soundness test s05: Escaping &local through `handle` (MUST FAIL E0304!)
+effect Dummy { [1, 1] noop() -> () }
+fn escape_handle() -> &i64 {
+    let x = 42i64;
+    handle ({ &x }) {
+        r => r,
+        noop(k) => k(())
+    }
+}
+fn main() -> () / Console {
+    let r = escape_handle();
+    println((*r).to_string())
+}

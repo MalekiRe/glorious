@@ -1,0 +1,84 @@
+// Round 7 - r7_01: Deep pattern matching torture
+// String literal match, nested Option<Result<(i64, String), i64>> destructuring,
+// OR-patterns (integers & enums), struct patterns with field rename + `..`,
+// and match guards referencing bound fields.
+
+enum Hue {
+    Red,
+    Green,
+    Blue,
+    Custom(i64),
+}
+
+struct Rec {
+    pub id: i64,
+    pub tag: i64,
+    pub label: String,
+}
+
+fn match_str(s: &str) -> i64 {
+    match(s) {
+        "alpha" => 1,
+        "beta" => 2,
+        "gamma" => 3,
+        _ => 99,
+    }
+}
+
+fn match_nested(x: &Option<Result<(i64, String), i64>>) -> i64 {
+    match(x) {
+        Some(Ok((n, s))) if { *n > 10 } => *n + (s.len() as i64),
+        Some(Ok((n, _))) => *n * 2,
+        Some(Err(e)) => -(*e),
+        None => 0,
+    }
+}
+
+fn match_or(n: i64, h: &Hue) -> i64 {
+    let a = match(n) {
+        1 | 2 | 3 => 10,
+        10 | 20 => 20,
+        _ => 30,
+    };
+    let b = match(h) {
+        Hue::Red | Hue::Blue => 100,
+        Hue::Green => 200,
+        Hue::Custom(v) if { *v > 5 } => *v + 300,
+        Hue::Custom(v) => *v,
+    };
+    a + b
+}
+
+fn match_struct(r: &Rec) -> i64 {
+    match(r) {
+        Rec { id: my_id, tag: my_tag, .. } if { *my_tag == 7 } => *my_id + 1000,
+        Rec { id: my_id, .. } => *my_id,
+    }
+}
+
+fn main() -> () / Console {
+    let s_res = match_str("alpha") * 100 + match_str("beta") * 10 + match_str("zzz");
+    // 100 + 20 + 99 = 219
+
+    let n1: Option<Result<(i64, String), i64>> = Some(Ok((15, String::from("abcd"))));
+    let n2: Option<Result<(i64, String), i64>> = Some(Ok((4, String::from("x"))));
+    let n3: Option<Result<(i64, String), i64>> = Some(Err(7));
+    let n4: Option<Result<(i64, String), i64>> = None;
+    let n_res = match_nested(&n1) + match_nested(&n2) + match_nested(&n3) + match_nested(&n4);
+    // 19 + 8 - 7 + 0 = 20
+
+    let o_res = match_or(2, &Hue::Blue) + match_or(20, &Hue::Custom(8)) + match_or(9, &Hue::Custom(3));
+    // 110 + 328 + 33 = 471
+
+    let r1 = Rec { id: 5, tag: 7, label: String::from("hi") };
+    let r2 = Rec { id: 12, tag: 1, label: String::from("lo") };
+    let st_res = match_struct(&r1) + match_struct(&r2);
+    // 1005 + 12 = 1017
+
+    // Expected: pat=219,20,471,1017
+    println(String::from("pat=")
+        + s_res.to_string().as_str() + ","
+        + n_res.to_string().as_str() + ","
+        + o_res.to_string().as_str() + ","
+        + st_res.to_string().as_str())
+}

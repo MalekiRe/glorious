@@ -1,0 +1,37 @@
+// Round 6 - r6_03: Compound assignments on deeply nested places with side-effecting indices
+// Verifies m[next_i()][next_j()] += next_v() and s.arr[next_k()] ^= 0xFF evaluate each index ONCE!
+use std::vec::{Vec};
+
+struct BoxArr {
+    pub arr: [i64; 4],
+}
+
+fn main() -> () / Console {
+    let mut m: Vec<Vec<i64>> = Vec::new();
+    m.push(Vec::from_array([10, 20, 30]));
+    m.push(Vec::from_array([40, 50, 60]));
+
+    let mut ci = 0i64;
+    let mut cj = 0i64;
+    let mut cv = 0i64;
+
+    let next_i = fn() -> usize { ci = ci + 1; 1usize };
+    let next_j = fn() -> usize { cj = cj + 1; 2usize };
+    let next_v = fn() -> i64 { cv = cv + 1; 7i64 };
+
+    m[next_i()][next_j()] += next_v();
+
+    let mut ck = 0i64;
+    let mut bx = BoxArr { arr: [1, 2, 0x0F, 4] };
+    let next_k = fn() -> usize { ck = ck + 1; 2usize };
+    bx.arr[next_k()] ^= 0xFF;
+
+    // Expected: counts=1,1,1,1 vals=67,240
+    println(String::from("counts=")
+        + ci.to_string().as_str() + ","
+        + cj.to_string().as_str() + ","
+        + cv.to_string().as_str() + ","
+        + ck.to_string().as_str()
+        + " vals=" + m[1][2].to_string().as_str()
+        + "," + bx.arr[2].to_string().as_str())
+}

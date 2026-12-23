@@ -1,0 +1,72 @@
+// Round 7 - r7_03: Mutually recursive generic structs (`Tree<T>` / `Forest<T>`)
+// + mutually recursive generic functions (`ping<T>` / `pong<T>`)
+// + multi-bound generics (`where T: Clone, T: Eq, T: Debug`).
+use std::vec::{Vec};
+
+struct Tree<T> {
+    pub val: T,
+    pub sub: Forest<T>,
+}
+
+struct Forest<T> {
+    pub trees: Vec<Tree<T>>,
+}
+
+fn count_tree<T>(t: &Tree<T>) -> i64 {
+    1 + count_forest(&t.sub)
+}
+
+fn count_forest<T>(f: &Forest<T>) -> i64 {
+    let mut tot = 0i64;
+    for(0..f.trees.len()) { i =>
+        tot = tot + count_tree(&f.trees[i]);
+    };
+    tot
+}
+
+fn ping<T>(n: i64, x: &T) -> i64 where T: Clone, T: Eq, T: Debug {
+    let c = x.clone();
+    let eq_ok = if(*x == c) { 1i64 } else { 0i64 };
+    if(n <= 0) {
+        let d = format_debug(x);
+        eq_ok + (if(d.len() > 0usize) { 10i64 } else { 0i64 })
+    } else {
+        eq_ok + pong(n - 1, x)
+    }
+}
+
+fn pong<T>(n: i64, x: &T) -> i64 where T: Clone, T: Eq, T: Debug {
+    if(n <= 0) {
+        100
+    } else {
+        2 + ping(n - 1, x)
+    }
+}
+
+fn main() -> () / Console {
+    let leaf1 = Tree { val: 10i64, sub: Forest { trees: Vec::new() } };
+    let leaf2 = Tree { val: 20i64, sub: Forest { trees: Vec::new() } };
+    let mut kids1: Vec<Tree<i64>> = Vec::new();
+    kids1.push(leaf1);
+    kids1.push(leaf2);
+    let mid = Tree { val: 5i64, sub: Forest { trees: kids1 } };
+    let leaf3 = Tree { val: 30i64, sub: Forest { trees: Vec::new() } };
+    let mut kids0: Vec<Tree<i64>> = Vec::new();
+    kids0.push(mid);
+    kids0.push(leaf3);
+    let root = Tree { val: 1i64, sub: Forest { trees: kids0 } };
+
+    let nodes = count_tree(&root); // 5 nodes
+
+    // ping(4, &42): 1 + pong(3) = 1 + 2 + ping(2) = 3 + 1 + pong(1) = 4 + 2 + ping(0) = 6 + 11 = 17
+    let p_int = ping(4, &42i64);
+    // ping(3, &String): 1 + pong(2) = 1 + 2 + ping(1) = 3 + 1 + pong(0) = 4 + 100 = 104
+    let s = String::from("ok");
+    let p_str = ping(3, &s);
+
+    // Expected: gen_rec=5,17,104
+    println(String::from("gen_rec=")
+        + nodes.to_string().as_str() + ","
+        + p_int.to_string().as_str() + ","
+        + p_str.to_string().as_str())
+}

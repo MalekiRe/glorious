@@ -1,0 +1,61 @@
+// Red-team test: for_fields / for_fields_mut & for_variants / for_variants_mut
+use std::vec::{Vec};
+
+struct Sub { pub k: i64 }
+enum Color { Red, Rgb(i64, i64, i64), Named(String) }
+
+struct Full {
+    pub x: i64,
+    pub sub: Sub,
+    pub arr: [u8; 4],
+    pub opt: Option<i64>,
+    pub s: String
+}
+
+fn main() -> () / Console {
+    let mut f = Full {
+        x: 10,
+        sub: Sub { k: 20 },
+        arr: [1u8, 2u8, 3u8, 4u8],
+        opt: Some(30),
+        s: String::from("hi")
+    };
+
+    let mut names = String::new();
+    for_fields(&f) { name, val =>
+        names.push_str(name);
+        names.push_str(",");
+        discard(val)
+    };
+    println(String::from("field_names=") + names.as_str());
+
+    for_fields_mut(&mut f) { name, val =>
+        if(name == "x") { *val = 99 };
+        if(name == "opt") { *val = Some(123) }
+    };
+    println(String::from("after_ffm_x=") + f.x.to_string().as_str());
+    match(&f.opt) {
+        Some(v) => println(String::from("after_ffm_opt=") + v.to_string().as_str()),
+        None => println("after_ffm_opt=none")
+    };
+
+    let c0 = Color::Red;
+    let c1 = Color::Named(String::from("cyan"));
+    let c3 = Color::Rgb(10, 20, 30);
+    for_variants(&c0) { vn, _ => println(String::from("v0=") + vn) };
+    for_variants(&c1) { vn, p => if(vn == "Named") { println(String::from("v1=") + vn + ":" + p.as_str()) } };
+    for_variants(&c3) { vn, p =>
+        if(vn == "Rgb") {
+            println(String::from("v3=") + vn + ":" + p.0.to_string().as_str() + "," + p.1.to_string().as_str() + "," + p.2.to_string().as_str())
+        }
+    };
+
+    let mut cm = Color::Named(String::from("old"));
+    for_variants_mut(&mut cm) { vn, p =>
+        if(vn == "Named") { *p = String::from("new") }
+    };
+    match(&cm) {
+        Color::Named(t) => println(String::from("fvm_named=") + t.as_str()),
+        _ => println("fvm_named=wrong")
+    }
+}

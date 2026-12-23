@@ -1,0 +1,1560 @@
+// Layer 1: Pure Type System, Hash-Consed Type Arena, HM Unification & Unified SLG Trait/Method Solver.
+// Strict acyclic base layer: imports ONLY std::*, crate::interner::*, and crate::ir_opt::*.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::interner::{Interner, HASH_INIT, hash_mix, hash_u32s, hash_str, pack_u64, vec_u32_eq,
+    interner_new, interner_push_raw, intern_find, intern_insert, intern_by, intern_str, intern_u32s,
+    last_seg, in_pipe_set};
+use crate::ir_opt::{TypeDef, TypeTable, RN_NONE, VT_UNIT, VT_BOOL, VT_I8, VT_I16, VT_I32, VT_I64,
+    VT_U8, VT_U16, VT_U32, VT_U64, VT_F32, VT_F64, VT_PTR, VT_STR, VT_FN, VT_STATE, VT_NEVER,
+    VT_CHAR, VT_I128, VT_U128, VT_USER_BASE, ARR_GP_BIT, uti};
+
+// ============================================================ 1. DIAGNOSTIC EFFECT & CORE TYPES
+
+pub const TY_COMP_BASE: u32 = 1000000u32;
+pub const USE_UNBOUNDED: u8 = 255u8;
+
+pub const TP_GP: u32 = 1u32;
+pub const TP_INV: u32 = 2u32;
+pub const TP_NTS: u32 = 4u32;
+pub const TP_NONCOPY: u32 = 8u32;
+pub const TP_LIN: u32 = 16u32;
+pub const TP_AFF: u32 = 32u32;
+pub const TP_REF: u32 = 64u32;
+pub const TP_STATIC: u32 = 128u32;
+pub const TP_SYNC: u32 = 256u32;
+pub const TP_DROP: u32 = 512u32;
+pub const TP_USE_SET: u32 = 1024u32;
+pub const TP_VAR: u32 = 2048u32;
+pub const TP_FN: u32 = 4096u32;
+pub const TP_MUT_REF: u32 = 8192u32;
+
+const PRIM_NAMES: [&'static str; 20] = comptime {
+    [
+        "()", "Bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+        "f32", "f64", "Ptr", "String", "", "", "", "char", "i128", "u128"
+    ]
+};
+
+pub struct DiagRec { pub file: String, pub pos: usize, pub code: String, pub msg: String }
+
+pub effect CheckDiag { [1, 1] emit_diag(file: String, pos: usize, code: String, msg: String) -> () }
+pub effect Fail { [0, 1] fail() -> () }
+
+pub enum Ty {
+    Var { parent: u32, bound: u32 },
+    Ptr(u32),
+    Generic(u32),
+    Nat(u32),
+    Ref { is_mut: Bool, inner: u32, life: u32 },
+    Fn { is_pure: Bool, ret: u32, sig: u32, eff: u64, variance: u8 },
+    Assoc { is_static: Bool, base: u32, name: u32, qual: u64 }
+}
+impl Use<[0, *]> for Ty {}
+
+pub enum GoalResult { InProgress, Failed, Solved { out_ty: u32, impl_idx: u32 } }
+impl Use<[0, *]> for GoalResult {}
+pub enum UnifyMode { Loose, Strict, Pat }
+impl Use<[0, *]> for UnifyMode {}
+pub enum ClauseMode { Implements, AssocTy, AssocConst, Effs, Method }
+impl Use<[0, *]> for ClauseMode {}
+
+pub struct TraitRef { pub name_id: u32, pub qidx: u64 }
+impl Use<[0, *]> for TraitRef {}
+
+pub enum Goal {
+    Unify(u32, u32),
+    Implements(u32, TraitRef),
+    Normalize(u32, TraitRef, u32, u32),
+    Method(u32, TraitRef, u32, u32)
+}
+impl Use<[0, *]> for Goal {}
+
+pub effect Solver {
+    [1, 1] solver_unify(a: u32, b: u32) -> Bool,
+    [1, 1] solver_prove(ty: u32, tr: TraitRef) -> Bool,
+    [1, 1] solver_normalize(base: u32, tr: TraitRef, assoc_id: u32) -> u32,
+    [1, 1] solver_fresh_var() -> u32
+}
+
+pub struct UnifierMark { pub trail_len: usize, pub prev_depth: u32 }
+impl Use<[1, 1]> for UnifierMark {}
+pub struct TyMeta {
+    pub ia: u32, pub flags: u32, pub n_tparams: u32, pub const_mask: u32, pub pop_st: u8
+}
+impl Use<[0, *]> for TyMeta {}
+pub struct ImplMethod { pub name: String, pub fn_idx: u32, pub p1_ty: u32 }
+
+pub struct ImplRec {
+    pub tgt_key: String, pub trait_nm: String, pub trait_sig: String, pub target_raw: String,
+    pub target_tid: u32, pub file_id: u32, pub is_empty_body: Bool, pub has_effs: Bool,
+    pub effs: Vec<String>, pub assoc_tys: Vec<(String, u32)>,
+    pub assoc_consts: Vec<(String, u32)>, pub methods: Vec<ImplMethod>,
+    pub n_tparams: usize, pub trait_arg_tys: Vec<u32>,
+    pub assoc_bounds: Vec<(u32, u32, u32, String)>, pub where_traits: Vec<(u32, String)>
+}
+
+pub struct TypeEnv {
+    pub tbl: TypeTable,
+    pub ty_arena: Interner<Ty>, pub ty_meta: Vec<TyMeta>,
+    pub inst_args: Interner<(u32, u32, Vec<u32>)>, pub ty_defaults: HashMap<u32, Vec<u32>>,
+    pub arr_intern: HashMap<u64, u32>, pub tup_tids: Interner<u32>,
+    pub fn_sigs: Interner<Vec<u32>>, pub assoc_names: Interner<String>,
+    pub assoc_quals: Interner<(String, Vec<u32>)>, pub trait_names: Interner<String>,
+    pub lifetimes: Interner<String>, pub impls: Vec<ImplRec>,
+    pub impl_buckets: HashMap<String, Vec<u32>>, pub fast_inh: HashMap<u64, (u32, u32)>,
+    pub trait_has_impl: HashMap<String, u32>,
+    pub trait_defaults: HashMap<String, Vec<(String, u32)>>,
+    pub trait_ref_self: HashMap<String, Bool>, pub goal_table: HashMap<u64, GoalResult>,
+    pub uf_trail: Vec<(u32, u32, u32)>, pub uf_trail_depth: u32, pub infer_tvs: Vec<u32>,
+    pub str_ref_ty: u32, pub slice_ref_ty: u32, pub slice_mut_ty: u32, pub fixed_ty: u32,
+    pub result_ty: u32, pub default_eq_fn: u32
+}
+
+struct UnifyState { mode: UnifyMode, check_mix: Bool, binds: Vec<u32>, score: i64 }
+
+// ============================================================ 2. PURE FREE HELPERS
+
+pub fn u_id(v: u32) -> String { (v as i64).to_string() }
+pub fn is_flt_ty(t: u32) -> Bool { t == VT_F32 or { t == VT_F64 } }
+pub fn is_128_ty(t: u32) -> Bool { t == VT_I128 or { t == VT_U128 } }
+pub fn is_uint_ty(t: u32) -> Bool { (t >= VT_U8 and { t <= VT_U64 }) or { t == VT_U128 } }
+pub fn is_num_ty(t: u32) -> Bool {
+    (t >= VT_I8 and { t <= VT_F64 }) or { t == VT_CHAR } or { t == VT_I128 } or { t == VT_U128 }
+}
+
+fn ty_eq_fields(s: &Ty, tag: u8, sub: u16, x: u32, y: u32, z: u64) -> Bool {
+    match(*s) {
+        Ty::Var { parent, bound } => tag == 4u8 and { parent == x } and { bound == y },
+        Ty::Ptr(inn) => tag == 5u8 and { inn == x },
+        Ty::Generic(i) => tag == 6u8 and { i == x },
+        Ty::Ref { is_mut, inner, life } =>
+            tag == 7u8 and { (is_mut as u16) == sub } and { inner == x } and { life == y },
+        Ty::Assoc { is_static, base, name, qual } =>
+            tag == 8u8 and { (is_static as u16) == sub } and { base == x } and { name == y }
+                and { qual == z },
+        Ty::Fn { is_pure, ret, sig, eff, variance } =>
+            tag == 9u8 and { (((is_pure as u16) << 8u16) | (variance as u16)) == sub }
+                and { ret == x } and { sig == y } and { eff == z },
+        Ty::Nat(n) => tag == 10u8 and { n == x }
+    }
+}
+
+fn impl_hit(imp: &ImplRec, mode: ClauseMode, tr: &str, nm: &str) -> (u32, u32) {
+    if(tr.len() > 0 and { imp.trait_nm.as_str() != tr }) { return((RN_NONE, RN_NONE), @impl_hit) };
+    match(mode) {
+        ClauseMode::Implements => (if(imp.is_empty_body) { 2u32 } else { 1u32 }, RN_NONE),
+        ClauseMode::Effs => (if(imp.has_effs) { 1u32 } else { RN_NONE }, RN_NONE),
+        ClauseMode::AssocTy | ClauseMode::AssocConst =>
+            let xs = if(mode is ClauseMode::AssocTy) { &imp.assoc_tys } else { &imp.assoc_consts };
+            let mut k = xs.len();
+            while({ k > 0 }) {
+                k = k - 1;
+                if(xs[k].0.as_str() == nm) { return((xs[k].1, RN_NONE), @impl_hit) }
+            };
+            (RN_NONE, RN_NONE),
+        ClauseMode::Method =>
+            let mut k = imp.methods.len();
+            while({ k > 0 }) {
+                k = k - 1;
+                if(imp.methods[k].name.as_str() == nm) {
+                    return((imp.methods[k].fn_idx, imp.methods[k].p1_ty), @impl_hit)
+                }
+            };
+            (RN_NONE, RN_NONE)
+    }
+}
+
+fn probe_opt<T, F>(te: &mut TypeEnv, body: F) -> Option<T>
+where F: FnOnce<(&mut TypeEnv), Output = T> {
+    let mark = UnifierMark { trail_len: te.uf_trail.len(), prev_depth: te.uf_trail_depth };
+    te.uf_trail_depth = te.uf_trail_depth + 1u32;
+    let res = handle({ Some(body(te)) }) { r => r, fail(_k) => None };
+    te.finish_unifier(mark, res.is_some());
+    res
+}
+fn probe<F>(te: &mut TypeEnv, body: F) -> Bool where F: FnOnce<(&mut TypeEnv), Output = ()> {
+    let mark = UnifierMark { trail_len: te.uf_trail.len(), prev_depth: te.uf_trail_depth };
+    te.uf_trail_depth = te.uf_trail_depth + 1u32;
+    let ok = handle({ body(te); true }) { r => r, fail(_k) => false };
+    te.finish_unifier(mark, ok);
+    ok
+}
+pub fn with_solver<T, F>(te: &mut TypeEnv, body: F) -> T
+where F: FnOnce<(&mut TypeEnv), Output = T> {
+    handle(body(te)) {
+        r => r,
+        solver_unify(a, b, k) => k(te.solve_goal(Goal::Unify(a, b)).0),
+        solver_prove(ty, tr, k) => k(te.solve_goal(Goal::Implements(ty, tr)).0),
+        solver_normalize(base, tr, aid, k) =>
+            let (ok, out, _) = te.solve_goal(Goal::Normalize(base, tr, aid, RN_NONE));
+            k(if(ok) { out } else { RN_NONE }),
+        solver_fresh_var(k) => k(te.fresh_tv())
+    }
+}
+
+// ============================================================ 3. impl TypeEnv
+
+impl TypeEnv {
+    pub fn new() -> TypeEnv {
+        TypeEnv {
+            tbl: TypeTable::new(), ty_arena: interner_new(),
+            ty_meta: Vec::new(), inst_args: interner_new(), ty_defaults: HashMap::new(),
+            arr_intern: HashMap::new(), tup_tids: interner_new(), fn_sigs: interner_new(),
+            assoc_names: interner_new(), assoc_quals: interner_new(), trait_names: interner_new(),
+            lifetimes: interner_new(), impls: Vec::new(), impl_buckets: HashMap::new(),
+            fast_inh: HashMap::new(), trait_has_impl: HashMap::new(),
+            trait_defaults: HashMap::new(), trait_ref_self: HashMap::new(),
+            goal_table: HashMap::new(), uf_trail: Vec::new(), uf_trail_depth: 0u32,
+            infer_tvs: Vec::new(), str_ref_ty: RN_NONE, slice_ref_ty: RN_NONE,
+            slice_mut_ty: RN_NONE, fixed_ty: RN_NONE, result_ty: RN_NONE,
+            default_eq_fn: RN_NONE
+        }
+    }
+
+    // ---- Layout & TypeDef access ----
+
+    pub fn td(self: &Self, tid: u32) -> &TypeDef { self.tbl.td(tid) }
+    pub fn td_mut(self: &mut Self, tid: u32) -> &mut TypeDef { self.tbl.td_mut(tid) }
+
+    // ---- Algebraic Type Arena & Constructors ----
+
+    pub fn mk_typedef(self: &mut Self, name: String, is_enum: Bool) -> u32 {
+        let tid = VT_USER_BASE + (self.tbl.defs.len() as u32);
+        self.ty_meta.push(TyMeta {
+            ia: RN_NONE, flags: 0u32, n_tparams: 0u32, const_mask: 0u32, pop_st: 0u8
+        });
+        self.tbl.defs.push(TypeDef {
+            name: name, is_enum: is_enum, is_repr_c: false, fields: Vec::new(),
+            variants: Vec::new(), var_fnames: Vec::new(), field_offs: Vec::new(), size: 0u32,
+            align: 1u32, rt_size: 8u32, rt_align: 8u32, niche_kind: 0u8, niche_off: 0u32,
+            niche_tag: 0u32
+        });
+        tid
+    }
+    pub fn mk_tup(self: &mut Self, flds: Vec<(String, u32)>) -> u32 {
+        let mut h = hash_mix(HASH_INIT, flds.len() as u64);
+        for(0..flds.len()) {
+            i => h = hash_mix(h, ((flds[i].1 as u64) << 1u64) | ((flds[i].0.as_str() == "..") as u64))
+        };
+        if(intern_find(&self.tup_tids, h) {
+            tid_r =>
+                let ef = &self.td(*tid_r).fields;
+                ef.len() == flds.len() and {
+                    not(any_of(ef.len()) {
+                        k =>
+                            ef[k].1 != flds[k].1
+                                or { (ef[k].0.as_str() == "..") != (flds[k].0.as_str() == "..") }
+                    })
+                }
+        }) { ei => return(self.tup_tids.items[ei as usize], @mk_tup) };
+        let (nf, tid) = (flds.len() as u32, self.mk_typedef(String::from("_tup"), false));
+        let td = self.td_mut(tid);
+        td.fields = flds; td.size = nf * 8u32; td.align = 8u32;
+        td.rt_size = (nf + 1u32) * 8u32; td.rt_align = 8u32;
+        let _ = intern_insert(&mut self.tup_tids, h, tid);
+        tid
+    }
+    pub fn tup_from(self: &mut Self, tys: &[u32]) -> u32 {
+        if(tys.len() == 0) { return(VT_UNIT, @tup_from) };
+        let mut nf = Vec::with_capacity(tys.len());
+        for(0..tys.len()) { k => nf.push((u_id(k as u32), tys[k])) };
+        self.mk_tup(nf)
+    }
+    fn tup_slice(self: &mut Self, flds: &Vec<(String, u32)>, from: usize) -> u32 {
+        if(from >= flds.len()) { return(VT_UNIT, @tup_slice) };
+        let mut tflds = Vec::with_capacity(flds.len() - from);
+        for(from..flds.len()) { j => tflds.push((u_id((j - from) as u32), flds[j].1)) };
+        self.mk_tup(tflds)
+    }
+    fn mk_nested_tup(self: &mut Self, es: &[u32]) -> u32 {
+        let (mut acc, mut i) = (VT_UNIT, es.len());
+        while({ i > 0 }) {
+            i = i - 1;
+            acc = self.mk_tup(Vec::from_array([(String::from("0"), es[i]), (String::from("1"), acc)]))
+        };
+        acc
+    }
+    pub fn push_tup_spread(self: &Self, nt: u32, nf: &mut Vec<(String, u32)>) {
+        if(self.user_name(nt) == "_tup") {
+            let sf = &self.td(nt).fields;
+            for(0..sf.len()) { j => nf.push((u_id(nf.len() as u32), sf[j].1)) }
+        } else if(nt != VT_UNIT) { nf.push((String::from(".."), nt)) }
+    }
+    fn intern_raw(self: &mut Self, tag: u8, sub: u16, x: u32, y: u32, z: u64) -> u32 {
+        let h = hash_mix(
+            hash_mix(hash_mix(HASH_INIT, ((tag as u64) << 16u64) | (sub as u64)), pack_u64(x, y)),
+            z
+        );
+        if(intern_find(&self.ty_arena, h) { s => ty_eq_fields(s, tag, sub, x, y, z) }) {
+            ci => return(TY_COMP_BASE + ci, @intern_raw)
+        };
+        let is_fat = tag == 7u8 and {
+            self.is_lang(x, self.str_ref_ty)
+                or { self.is_lang(x, self.slice_ref_ty) }
+                or { self.is_lang(x, self.slice_mut_ty) }
+        };
+        let ty = match(tag) {
+            5u8 => Ty::Ptr(x),
+            6u8 => Ty::Generic(x),
+            7u8 => Ty::Ref { is_mut: sub != 0u16, inner: x, life: y },
+            8u8 => Ty::Assoc { is_static: sub != 0u16, base: x, name: y, qual: z },
+            9u8 => Ty::Fn {
+                is_pure: (sub >> 8u16) != 0u16, ret: x, sig: y, eff: z,
+                variance: (sub & 255u16) as u8
+            },
+            _ => Ty::Nat(x)
+        };
+        self.tbl.comp_kinds.push(if(is_fat) { tag | 128u8 } else { tag });
+        TY_COMP_BASE + intern_insert(&mut self.ty_arena, h, ty)
+    }
+    pub fn fresh_tv(self: &mut Self) -> u32 {
+        let tid = TY_COMP_BASE + (self.ty_arena.items.len() as u32);
+        let _ = interner_push_raw(&mut self.ty_arena, Ty::Var { parent: tid, bound: RN_NONE });
+        self.tbl.comp_kinds.push(4u8);
+        tid
+    }
+    pub fn intern_assoc(self: &mut Self, nm: &str) -> u32 { intern_str(&mut self.assoc_names, nm) }
+    pub fn intern_sig(self: &mut Self, pts: &Vec<u32>) -> u32 { intern_u32s(&mut self.fn_sigs, pts) }
+    pub fn intern_qual(self: &mut Self, tr_nm: &str, qargs: &Vec<u32>) -> u64 {
+        if(tr_nm.len() == 0 and { qargs.len() == 0 }) { return(0u64, @intern_qual) };
+        let h = hash_u32s(hash_str(HASH_INIT, tr_nm), qargs);
+        let idx = intern_by(
+            &mut self.assoc_quals,
+            h,
+            { e => e.0.as_str() == tr_nm and { vec_u32_eq(&e.1, qargs) } },
+            { (String::from(tr_nm), qargs.clone()) }
+        );
+        (idx as u64) + 1u64
+    }
+    pub fn ptr(self: &mut Self, et: u32) -> u32 { self.intern_raw(5u8, 0u16, et, 0u32, 0u64) }
+    pub fn gp(self: &mut Self, i: u32) -> u32 { self.intern_raw(6u8, 0u16, i, 0u32, 0u64) }
+    pub fn nat(self: &mut Self, n: u32) -> u32 { self.intern_raw(10u8, 0u16, n, 0u32, 0u64) }
+    pub fn ref_life(self: &mut Self, is_mut: Bool, et: u32, life: u32) -> u32 {
+        self.intern_raw(7u8, is_mut as u16, et, life, 0u64)
+    }
+    pub fn ref_ty(self: &mut Self, et: u32) -> u32 { self.intern_raw(7u8, 0u16, et, 0u32, 0u64) }
+    pub fn ref_m(self: &mut Self, et: u32, is_mut: Bool) -> u32 {
+        self.intern_raw(7u8, is_mut as u16, et, 0u32, 0u64)
+    }
+    pub fn assoc_s(self: &mut Self, is_static: Bool, base: u32, aid: u32, qidx: u64) -> u32 {
+        self.intern_raw(8u8, is_static as u16, base, aid, qidx)
+    }
+    pub fn assoc(self: &mut Self, base: u32, aid: u32) -> u32 {
+        self.intern_raw(8u8, 0u16, base, aid, 0u64)
+    }
+    pub fn fn_ty(self: &mut Self, is_pure: Bool, ret: u32, sig: u32, eff: u64, variance: u8) -> u32 {
+        self.intern_raw(9u8, ((is_pure as u16) << 8u16) | (variance as u16), ret, sig, eff)
+    }
+    pub fn array(self: &mut Self, et: u32, n: u32) -> u32 {
+        let k = pack_u64(et, n);
+        let ex = HashMap::get_or(&self.arr_intern, &k, RN_NONE);
+        if(ex != RN_NONE) { return(ex, @array) };
+        let tid = self.mk_typedef(String::from("_arr"), false);
+        let td = self.td_mut(tid);
+        td.niche_kind = 2u8; td.niche_off = et; td.niche_tag = n;
+        self.tbl.layout_struct_at(uti(tid));
+        let _ = HashMap::insert(&mut self.arr_intern, k, tid);
+        tid
+    }
+
+    // ---- Type Queries & Properties ----
+
+    pub fn is_comp(self: &Self, t: u32) -> Bool {
+        t >= TY_COMP_BASE and { t != RN_NONE }
+            and { ((t - TY_COMP_BASE) as usize) < self.ty_arena.items.len() }
+    }
+    fn tag(self: &Self, t: u32) -> u8 {
+        if(self.is_comp(t)) { self.tbl.comp_kinds[(t - TY_COMP_BASE) as usize] & 127u8 } else { 0u8 }
+    }
+    pub fn at(self: &Self, t: u32) -> &Ty { &self.ty_arena.items[(t - TY_COMP_BASE) as usize] }
+    pub fn inner(self: &Self, t: u32) -> u32 {
+        if(not(self.is_comp(t))) { return(VT_UNIT, @inner) };
+        match(*self.at(t)) {
+            Ty::Var { parent, .. } => parent,
+            Ty::Ptr(x) | Ty::Generic(x) | Ty::Nat(x) => x,
+            Ty::Ref { inner, .. } => inner,
+            Ty::Fn { ret, .. } => ret,
+            Ty::Assoc { base, .. } => base
+        }
+    }
+    pub fn is_var(self: &Self, t: u32) -> Bool { self.tag(t) == 4u8 }
+    pub fn is_ptr(self: &Self, t: u32) -> Bool { self.tag(t) == 5u8 }
+    pub fn is_gp(self: &Self, t: u32) -> Bool { self.tag(t) == 6u8 }
+    pub fn is_ref(self: &Self, t: u32) -> Bool { self.tag(t) == 7u8 }
+    pub fn is_assoc(self: &Self, t: u32) -> Bool { self.tag(t) == 8u8 }
+    pub fn is_comp_fn(self: &Self, t: u32) -> Bool { self.tag(t) == 9u8 }
+    pub fn is_nat(self: &Self, t: u32) -> Bool { self.tag(t) == 10u8 }
+    pub fn is_fn(self: &Self, t: u32) -> Bool { t == VT_FN or { self.tag(t) == 9u8 } }
+    pub fn is_tv(self: &Self, t: u32) -> Bool { let k = self.tag(t); k == 4u8 or { k == 6u8 } }
+    pub fn is_mut_ref(self: &Self, t: u32) -> Bool {
+        self.tag(t) == 7u8 and { match(*self.at(t)) { Ty::Ref { is_mut, .. } => is_mut, _ => false } }
+    }
+    pub fn fn_sig(self: &Self, t: u32) -> Option<Vec<u32>> {
+        if(self.tag(t) != 9u8) { return(None, @fn_sig) };
+        match(*self.at(t)) {
+            Ty::Fn { sig, .. } if sig != RN_NONE => Some(self.fn_sigs.items[sig as usize].clone()),
+            _ => None
+        }
+    }
+    pub fn is_user(self: &Self, t: u32) -> Bool {
+        t >= VT_USER_BASE and { t < TY_COMP_BASE } and { uti(t) < self.tbl.defs.len() }
+    }
+    pub fn user_name<'a>(self: &'a Self, t: u32) -> &'a str {
+        if(self.is_user(t)) { last_seg(self.td(t).name.as_str()) } else { "" }
+    }
+    pub fn args_idx(self: &Self, t: u32) -> u32 {
+        if(not(self.is_user(t))) { return(RN_NONE, @args_idx) };
+        let ti = uti(t);
+        let ia = if(ti < self.ty_meta.len()) { self.ty_meta[ti].ia } else { RN_NONE };
+        if(ia != RN_NONE and { (ia as usize) < self.inst_args.items.len() }) { ia } else { RN_NONE }
+    }
+    pub fn arg_at(self: &Self, t: u32, idx: usize) -> u32 {
+        let ia = self.args_idx(t);
+        if(ia != RN_NONE and { idx < self.inst_args.items[ia as usize].2.len() }) {
+            self.inst_args.items[ia as usize].2 [idx]
+        } else { RN_NONE }
+    }
+    pub fn base_user(self: &Self, mut t: u32) -> u32 {
+        while({ self.is_ref(t) }) { t = self.inner(t) };
+        if(not(self.is_user(t))) { return(RN_NONE, @base_user) };
+        let ia = self.args_idx(t);
+        if(ia != RN_NONE) { self.inst_args.items[ia as usize].0 } else { t }
+    }
+    pub fn is_lang(self: &Self, t: u32, lid: u32) -> Bool {
+        lid != RN_NONE and { self.base_user(t) == lid }
+    }
+    pub fn tp_sym(self: &Self, t: u32) -> u32 {
+        let bt = self.base_user(t);
+        if(bt != RN_NONE and { uti(bt) < self.ty_meta.len() }) { self.ty_meta[uti(bt)].flags }
+        else { 0u32 }
+    }
+    pub fn upd_tp_bits(self: &mut Self, bt: u32, clr: u32, set: u32) {
+        if(bt != RN_NONE and { self.is_user(bt) }) {
+            let ti = uti(bt);
+            self.ty_meta[ti].flags = (self.ty_meta[ti].flags & (2047u32 ^ clr)) | set
+        }
+    }
+    pub fn is_arr(self: &Self, t: u32) -> Bool {
+        self.is_user(t) and { self.td(t).niche_kind == 2u8 }
+    }
+    pub fn arr_elem_len(self: &Self, t: u32) -> (u32, u32) {
+        let td = self.td(t); (td.niche_off, td.niche_tag)
+    }
+    pub fn is_enum(self: &Self, t: u32) -> Bool { self.is_user(t) and { self.td(t).is_enum } }
+    pub fn is_typed_struct(self: &Self, ty: u32) -> Bool {
+        self.is_user(ty) and {
+            let td = self.td(ty);
+            not(td.is_enum) and { td.name.as_str() != "_tup" } and { td.fields.len() > 0 }
+        }
+    }
+    pub fn container_elem(self: &Self, mut t: u32) -> u32 {
+        while({ self.is_ref(t) }) { t = self.inner(t) };
+        if(self.is_arr(t)) { return(self.arr_elem_len(t).0, @container_elem) };
+        if(self.is_user(t)) {
+            let flds = &self.td(t).fields;
+            if(flds.len() >= 1 and { flds[0].0.as_str() == "at" } and { self.is_ptr(flds[0].1) }) {
+                return(self.inner(flds[0].1), @container_elem)
+            }
+        };
+        RN_NONE
+    }
+    pub fn ptr_pointee(self: &Self, ty: u32) -> u32 {
+        let k = self.tag(ty);
+        if(k == 5u8 or { k == 7u8 }) { self.inner(ty) } else { RN_NONE }
+    }
+    pub fn deref1(self: &Self, t: u32) -> u32 { if(self.is_ref(t)) { self.inner(t) } else { t } }
+    pub fn unwrap_ref(self: &mut Self, t0: u32) -> u32 {
+        let mut t = self.resolve(t0);
+        while({ self.is_ref(t) }) { let inn = self.inner(t); t = self.resolve(inn) };
+        t
+    }
+    pub fn life(self: &Self, t: u32, d: i64) -> u32 {
+        if(d > 8) { return(0u32, @life) };
+        if(self.is_comp(t)) {
+            match(*self.at(t)) {
+                Ty::Ref { inner, life, .. } =>
+                    return(if(life != 0u32) { life } else { self.life(inner, d + 1) }, @life),
+                Ty::Ptr(inn) | Ty::Fn { ret: inn, .. } => return(self.life(inn, d + 1), @life),
+                _ => ()
+            }
+        };
+        let ia = self.args_idx(t);
+        if(ia != RN_NONE) {
+            for(0..self.inst_args.items[ia as usize].2.len()) {
+                i =>
+                    let l = self.life(self.inst_args.items[ia as usize].2 [i], d + 1);
+                    if(l != 0u32) { return(l, @life) }
+            }
+        };
+        0u32
+    }
+    pub fn check_pure_fn(
+        self: &mut Self, exp0: u32, act0: u32, file: &str, pos: usize
+    ) / CheckDiag {
+        if(exp0 == RN_NONE or { act0 == RN_NONE }) { return((), @check_pure_fn) };
+        let (re, ra) = (self.resolve(exp0), self.resolve(act0));
+        if(self.tag(re) != 9u8 or { self.tag(ra) != 9u8 }) { return((), @check_pure_fn) };
+        match((*self.at(re), *self.at(ra))) {
+            (Ty::Fn { is_pure: ep, variance: ev, .. }, Ty::Fn { eff: ae, variance: av, .. }) =>
+                if(ep and { ae != 0u64 }) {
+                    emit_diag(String::from(file), pos, String::from("E0306"),
+                        String::from("cannot use effectful function where pure `fn / {}` is required"))
+                };
+                if(((av & 1u8) != 0u8 and { (ev & 6u8) != 0u8 })
+                    or { (av & 2u8) != 0u8 and { (ev & 4u8) != 0u8 } }) {
+                    emit_diag(String::from(file), pos, String::from("E0304"),
+                        String::from("function pointer parameter lifetime is contravariant"))
+                },
+            _ => ()
+        }
+    }
+    pub fn props(self: &Self, t0: u32, d: i64) -> u32 {
+        if(d > 8) { return(0u32, @props) };
+        let (t, gv, gvs) = (self.uf_deref(t0), TP_GP | TP_VAR, TP_GP | TP_VAR | TP_STATIC);
+        if(self.is_comp(t)) {
+            return(match(*self.at(t)) {
+                Ty::Generic(_) => TP_GP,
+                Ty::Var { .. } => TP_VAR,
+                Ty::Ptr(inn) => self.props(inn, d + 1) & (gv | TP_FN),
+                Ty::Fn { ret, sig, .. } =>
+                    let mut fp = TP_NTS | TP_FN | (self.props(ret, d + 1) & gvs);
+                    if(sig != RN_NONE) {
+                        for(0..self.fn_sigs.items[sig as usize].len()) {
+                            k => fp = fp | (self.props(self.fn_sigs.items[sig as usize][k], d + 1) & gvs)
+                        }
+                    };
+                    fp,
+                Ty::Assoc { is_static, base, qual, .. } =>
+                    let mut fp = TP_INV | (if(is_static) { TP_STATIC } else { 0u32 })
+                        | (self.props(base, d + 1) & gvs);
+                    if(qual != 0u64) {
+                        let qa = &self.assoc_quals.items[(qual - 1u64) as usize].1;
+                        for(0..qa.len()) { k => fp = fp | (self.props(qa[k], d + 1) & gvs) }
+                    };
+                    fp,
+                Ty::Ref { is_mut, inner, life } =>
+                    let ip = self.props(inner, d + 1);
+                    let mf = if(is_mut) { TP_MUT_REF | (if((ip & TP_REF) != 0u32) { TP_INV } else { 0u32 }) } else { 0u32 };
+                    TP_REF | (if(life == 1u32) { TP_STATIC } else { 0u32 }) | mf
+                        | (ip & (gvs | TP_INV | TP_NTS | TP_FN)),
+                Ty::Nat(_) => 0u32
+            }, @props)
+        };
+        if(t == VT_FN) { return(TP_NTS | TP_FN, @props) };
+        if(self.is_arr(t)) {
+            let (et, ln) = self.arr_elem_len(t);
+            let lf0 = (if(ln >= ARR_GP_BIT) { TP_GP } else { 0u32 }) | (if(ln == 0u32) { TP_INV } else { 0u32 });
+            return(lf0 | (self.props(et, d + 1) & (gvs | TP_INV | TP_NTS | TP_NONCOPY | TP_REF | TP_FN | TP_MUT_REF | TP_DROP)), @props)
+        };
+        if(not(self.is_user(t))) { return(0u32, @props) };
+        let (td, tb) = (self.td(t), self.tp_sym(t));
+        let mut p = (tb & (TP_INV | TP_NTS | TP_NONCOPY | TP_LIN | TP_AFF | TP_DROP))
+            | (if(td.is_enum and { td.variants.len() == 0 }) { TP_INV } else { 0u32 });
+        let ia = self.args_idx(t);
+        if(ia != RN_NONE) {
+            if(td.fields.len() == 0 and { td.variants.len() == 0 }) { p = p | TP_INV };
+            let ias = &self.inst_args.items[ia as usize].2;
+            for(0..ias.len()) {
+                ak =>
+                    let at = ias[ak]; if(at == t or { at == RN_NONE }) { continue(()) };
+                    let ap = self.props(at, d + 1);
+                    p = p | (ap & (gvs | TP_INV | TP_NTS | TP_REF | TP_FN));
+                    if((ap & TP_REF) != 0u32 and { not(td.is_enum) } and { td.fields.len() > 0 }
+                        and { not(any_of(td.fields.len()) { fk => td.fields[fk].1 == at or { self.has(td.fields[fk].1, TP_REF) } }) }) {
+                        p = p | TP_INV
+                    }
+            }
+        };
+        let exp_copy = (tb & TP_USE_SET) != 0u32 and { (tb & TP_NONCOPY) == 0u32 };
+        let vm = gv | TP_INV | TP_MUT_REF | (if(exp_copy) { 0u32 } else { TP_NONCOPY | TP_LIN | TP_DROP })
+            | (if((tb & TP_SYNC) != 0u32) { 0u32 } else { TP_NTS });
+        for(0..td.fields.len()) {
+            fk => if(td.fields[fk].1 != t) {
+                let fp = self.props(td.fields[fk].1, d + 1);
+                p = p | (fp & (vm | TP_FN))
+                    | (if(not(exp_copy) and { (fp & TP_LIN) != 0u32 }) { fp & TP_AFF } else { 0u32 })
+            }
+        };
+        for(0..td.variants.len()) {
+            vk => for(0..td.variants[vk].1.len()) {
+                fk => if(td.variants[vk].1 [fk] != t) { p = p | (self.props(td.variants[vk].1 [fk], d + 1) & vm) }
+            }
+        };
+        p
+    }
+    pub fn has(self: &Self, t: u32, mask: u32) -> Bool { (self.props(t, 0) & mask) != 0u32 }
+    pub fn use_bounds(self: &Self, t: u32) -> (u8, u8) {
+        let p = self.props(t, 0);
+        (if((p & TP_LIN) != 0u32) { 1u8 } else { 0u8 },
+         if((p & (TP_AFF | TP_NONCOPY)) != 0u32) { 1u8 } else { USE_UNBOUNDED })
+    }
+    pub fn impl_key<'a>(self: &'a Self, ty0: u32) -> &'a str {
+        let ty = self.deref1(ty0);
+        if(self.is_comp(ty)) {
+            return(match(self.tag(ty)) { 5u8 => "Ptr", 9u8 => "_fn", 6u8 => "_gen", _ => "" }, @impl_key)
+        };
+        if(self.is_arr(ty)) { return("_arr", @impl_key) };
+        if(self.is_user(ty)) {
+            if(self.fixed_ty != RN_NONE and { self.is_lang(ty, self.fixed_ty) }) {
+                return("_arr", @impl_key)
+            };
+            return(self.user_name(ty), @impl_key)
+        };
+        if(ty < 20u32) { PRIM_NAMES[ty as usize] } else { "" }
+    }
+    pub fn format_name(self: &Self, tid: u32) -> String {
+        let rt = self.deref1(tid);
+        if(rt == VT_UNIT) { String::from("()") }
+        else if(self.is_lang(rt, self.str_ref_ty)) { String::from("&str") }
+        else if(self.is_arr(rt)) {
+            let (et, ln) = self.arr_elem_len(rt);
+            String::from("[") + self.format_name(et).as_str() + "; " + u_id(ln).as_str() + "]"
+        } else if(self.user_name(rt) == "_tup") {
+            let (flds, mut s) = (&self.td(rt).fields, String::from("("));
+            for(0..flds.len()) { i => if(i > 0) { s.push_str(", ") }; s.push_str(self.format_name(flds[i].1).as_str()) };
+            s.push_str(")"); s
+        } else if(self.is_user(rt) and { self.args_idx(rt) != RN_NONE }) {
+            let a = &self.inst_args.items[self.args_idx(rt) as usize].2;
+            let mut s = String::from(last_seg(self.td(rt).name.as_str())) + "<";
+            for(0..a.len()) { i => if(i > 0) { s.push_str(", ") }; s.push_str(self.format_name(a[i]).as_str()) };
+            s.push_str(">"); s
+        } else { String::from(self.impl_key(tid)) }
+    }
+
+    // ---- Union-Find, Rollback & HM Unification ----
+
+    fn uf_var_parts(self: &Self, v: u32) -> (u32, u32) {
+        match(self.ty_arena.items[(v - TY_COMP_BASE) as usize]) {
+            Ty::Var { parent, bound } => (parent, bound),
+            _ => (v, RN_NONE)
+        }
+    }
+    pub fn uf_deref(self: &Self, mut t: u32) -> u32 {
+        let mut hop = 0;
+        while({ hop < 16 and { self.tag(t) == 4u8 } }) {
+            let (p, b) = self.uf_var_parts(t);
+            if(b != RN_NONE) { t = b } else if(p != t) { t = p } else { break(()) };
+            hop = hop + 1
+        };
+        t
+    }
+    fn uf_find(self: &mut Self, mut v: u32) -> u32 {
+        let mut p = self.uf_var_parts(v).0;
+        while({ p != v }) {
+            let gp = self.uf_var_parts(p).0;
+            if(gp != p) {
+                let vb = self.uf_var_parts(v).1;
+                self.ty_arena.items[(v - TY_COMP_BASE) as usize] = Ty::Var { parent: gp, bound: vb }
+            };
+            v = p; p = gp
+        };
+        v
+    }
+    fn finish_unifier(self: &mut Self, m: UnifierMark, commit: Bool) {
+        let UnifierMark { trail_len, prev_depth } = m;
+        if(not(commit)) {
+            while({ self.uf_trail.len() > trail_len }) {
+                let (idx, op, ob) = self.uf_trail.pop() else { break(()) };
+                self.ty_arena.items[idx as usize] = Ty::Var { parent: op, bound: ob }
+            }
+        } else if(prev_depth == 0u32) { self.uf_trail.clear() };
+        self.uf_trail_depth = prev_depth
+    }
+    fn uf_set_var(self: &mut Self, idx: u32, parent: u32, bound: u32) {
+        if(self.uf_trail_depth > 0u32) {
+            match(self.ty_arena.items[idx as usize]) {
+                Ty::Var { parent: op, bound: ob } => self.uf_trail.push((idx, op, ob)),
+                _ => ()
+            }
+        };
+        self.ty_arena.items[idx as usize] = Ty::Var { parent: parent, bound: bound }
+    }
+    fn uf_bind(self: &mut Self, v: u32, to: u32) {
+        let r = self.uf_find(v);
+        let rp = self.uf_var_parts(r).0;
+        self.uf_set_var(r - TY_COMP_BASE, rp, to)
+    }
+    fn pat_bind(self: &mut Self, gi: usize, b: u32, u: &mut UnifyState) / Fail {
+        if(gi < u.binds.len()) {
+            if(u.binds[gi] == RN_NONE) { u.binds[gi] = b }
+            else if(self.resolve(u.binds[gi]) != b) { fail() }
+            else { u.score = u.score + 10 }
+        }
+    }
+    fn unify_types(self: &mut Self, a0: u32, b0: u32, u: &mut UnifyState, d: i64) -> u32 / Fail {
+        let (is_pat, strict) = (u.mode is UnifyMode::Pat, u.mode is UnifyMode::Strict);
+        if(d > (if(is_pat) { 16 } else { 14 }) or { is_pat and { a0 == RN_NONE } }) { return(a0, @unify_types) };
+        let (a, b) = (self.resolve(a0), self.resolve(b0));
+        let trivial = a == b or { a == RN_NONE } or { b == RN_NONE } or { a == VT_NEVER }
+            or { b == VT_NEVER } or { strict and { a == VT_UNIT or { b == VT_UNIT } } };
+        if(not(is_pat) and { trivial }) {
+            return(if(a == VT_NEVER or { a == RN_NONE } or { strict and { a == VT_UNIT } }) { b } else { a }, @unify_types)
+        };
+        let (ka, kb) = (self.tag(a), self.tag(b));
+        if(is_pat and { ka == 6u8 }) {
+            let gi = self.inner(a) as usize;
+            self.pat_bind(gi, b, u);
+            return(a, @unify_types)
+        };
+        if(not(is_pat)) {
+            if(ka == 4u8) {
+                if(not(strict) and { self.is_tv(b) }) { return(a, @unify_types) };
+                if(kb == 4u8) {
+                    let (ra, rb) = (self.uf_find(a), self.uf_find(b));
+                    if(ra != rb) { let rbnd = self.uf_var_parts(ra).1; self.uf_set_var(ra - TY_COMP_BASE, rb, rbnd) }
+                } else { self.uf_bind(a, b) };
+                return(b, @unify_types)
+            };
+            if(kb == 4u8) { if(strict) { self.uf_bind(b, a) }; return(a, @unify_types) };
+            if(ka == 6u8 or { kb == 6u8 }) { return(if(ka == 6u8) { b } else { a }, @unify_types) }
+        };
+        let same_k = ka != 0u8 and { ka == kb };
+        if(is_pat and { self.str_ref_ty != RN_NONE }) {
+            let a_str = ka == 7u8 and { not(self.is_mut_ref(a)) } and { self.inner(a) == self.str_ref_ty };
+            let b_str = kb == 7u8 and { not(self.is_mut_ref(b)) } and { self.inner(b) == self.str_ref_ty };
+            if((a_str and { b == self.str_ref_ty }) or { b_str and { a == self.str_ref_ty } }) {
+                u.score = u.score + 5; return(a, @unify_types)
+            }
+        };
+        if(is_pat and { ka == 7u8 or { ka == 5u8 } }) {
+            if(not(same_k) or { ka == 7u8 and { self.is_mut_ref(a) != self.is_mut_ref(b) } }) { fail() };
+            let (ia, ib) = (self.inner(a), self.inner(b));
+            let _ = self.unify_types(ia, ib, u, d + 1);
+            u.score = u.score + 2; return(a, @unify_types)
+        };
+        if((is_pat and { ka == 9u8 }) or { not(is_pat) and { ka == 7u8 or { kb == 7u8 } or { same_k } } }) {
+            if(is_pat and { kb != 9u8 }) { fail() };
+            if(ka == 9u8 and { kb == 9u8 }) {
+                if(is_pat) { u.score = u.score + 1 };
+                if(self.fn_sig(a)) { pa => if(self.fn_sig(b)) { pb =>
+                    if(pa.len() != pb.len()) { if(is_pat) { fail() } } else {
+                        if(is_pat) { u.score = u.score + 1 };
+                        for(0..pa.len()) { k => let _ = self.unify_types(pa[k], pb[k], u, d + 1) }
+                    }
+                } }
+            };
+            let ua = if(is_pat or { ka == 7u8 } or { same_k }) { self.inner(a) } else { a };
+            let ub = if(is_pat or { kb == 7u8 } or { same_k }) { self.inner(b) } else { b };
+            let _ = self.unify_types(ua, ub, u, d + 1);
+            return(if(not(is_pat) and { kb == 7u8 } and { ka != 7u8 }) { b } else { a }, @unify_types)
+        };
+        if(self.is_arr(a) and { self.is_arr(b) }) {
+            let ((ae, aln), (be, bln)) = (self.arr_elem_len(a), self.arr_elem_len(b));
+            let _ = self.unify_types(ae, be, u, d + 1);
+            if(is_pat) {
+                if(aln >= ARR_GP_BIT) {
+                    let bn = if(bln >= ARR_GP_BIT) { self.gp(bln - ARR_GP_BIT) } else { self.nat(bln) };
+                    self.pat_bind((aln - ARR_GP_BIT) as usize, bn, u)
+                } else if(aln != bln) { fail() };
+                u.score = u.score + 2; return(a, @unify_types)
+            };
+            if(aln >= ARR_GP_BIT and { bln < ARR_GP_BIT } and { ((aln - ARR_GP_BIT) as usize) < self.infer_tvs.len() }) {
+                let itv = self.infer_tvs[(aln - ARR_GP_BIT) as usize];
+                let rtv = self.resolve(itv);
+                if(self.is_var(rtv)) { let nt = self.nat(bln); self.uf_bind(rtv, nt) }
+            };
+            if(strict and { aln < ARR_GP_BIT } and { bln < ARR_GP_BIT } and { aln != bln }) { fail() };
+            return(a, @unify_types)
+        };
+        if(u.mode is UnifyMode::Loose) {
+            let (ae, be) = (self.container_elem(a), self.container_elem(b));
+            if(ae != RN_NONE and { be != RN_NONE } and { self.is_arr(b) or { self.user_name(a) != self.user_name(b) } }) {
+                let _ = self.unify_types(ae, be, u, d + 1); return(a, @unify_types)
+            }
+        };
+        if(is_pat and { self.user_name(a) == "_tup" } and { self.td(a).fields.len() == 1 } and { self.td(a).fields[0].0.as_str() == ".." }) {
+            let sf0 = self.td(a).fields[0].1;
+            return(self.unify_types(sf0, b, u, d + 1), @unify_types)
+        };
+        if(self.is_user(a) and { self.is_user(b) }) {
+            let same_nm = self.user_name(a) == self.user_name(b);
+            let is_tup = same_nm and { self.user_name(a) == "_tup" };
+            if(is_pat and { not(same_nm) }) { fail() };
+            let (ia, ib) = (self.args_idx(a), self.args_idx(b));
+            let p_ntp = if(is_pat and { ia == RN_NONE }) { self.ty_meta[uti(a)].n_tparams as usize } else { 0usize };
+            if(ia != RN_NONE or { p_ntp > 0 }) {
+                if(ib != RN_NONE and { is_pat or { self.inst_args.items[ia as usize].0 == self.inst_args.items[ib as usize].0 } }) {
+                    let pa = if(ia != RN_NONE) { self.inst_args.items[ia as usize].2.clone() } else { Vec::new() };
+                    let (aa, pn) = (self.inst_args.items[ib as usize].2.clone(), if(ia != RN_NONE) { pa.len() } else { p_ntp });
+                    if(is_pat and { pn != aa.len() }) { fail() };
+                    if(is_pat) { u.score = u.score + 2 };
+                    for(0..pn) {
+                        k => if(ia != RN_NONE) { if(k < aa.len()) { let _ = self.unify_types(pa[k], aa[k], u, d + 1) } }
+                        else { let ra = self.resolve(aa[k]); self.pat_bind(k, ra, u) }
+                    };
+                    return(if(is_pat) { a } else { self.resolve(a) }, @unify_types)
+                } else if(is_pat) {
+                    if(not(p_ntp > 0 and { a == b })) { fail() };
+                    u.score = u.score + 2;
+                    for(0..p_ntp) { k => if(k < u.binds.len() and { u.binds[k] != RN_NONE }) {
+                        let rb = self.resolve(u.binds[k]);
+                        if(not(self.is_gp(rb) and { self.inner(rb) == (k as u32) })) { fail() };
+                        u.score = u.score + 10
+                    } };
+                    return(a, @unify_types)
+                }
+            };
+            if(same_nm and { u.mode is UnifyMode::Loose or { is_pat and { is_tup } } }) {
+                let (af, bf) = (self.td(a).fields.clone(), self.td(b).fields.clone());
+                let has_sp = is_tup and { af.len() > 0 } and { af[af.len() - 1].0.as_str() == ".." };
+                let bad_len = (has_sp and { bf.len() + 1 < af.len() }) or { not(has_sp) and { af.len() != bf.len() } };
+                if(is_pat and { bad_len }) { fail() };
+                if(is_pat) { u.score = u.score + 2 };
+                for(0..af.len()) {
+                    fk => if(is_tup and { af[fk].0.as_str() == ".." }) {
+                        let ts = self.tup_slice(&bf, fk);
+                        let _ = self.unify_types(af[fk].1, ts, u, d + 1); break(())
+                    } else if(is_tup and { not(is_pat) } and { fk < bf.len() } and { bf[fk].0.as_str() == ".." }) {
+                        let ts = self.tup_slice(&af, fk);
+                        let _ = self.unify_types(ts, bf[fk].1, u, d + 1); break(())
+                    } else if(fk < bf.len() and { is_pat or { af[fk].1 != a and { bf[fk].1 != b } } }) {
+                        let _ = self.unify_types(af[fk].1, bf[fk].1, u, d + 1)
+                    }
+                };
+                if(is_pat) { return(a, @unify_types) };
+                if(is_tup and { bf.len() > af.len() } and { bf[af.len()].0.as_str() == ".." }) {
+                    let _ = self.unify_types(VT_UNIT, bf[af.len()].1, u, d + 1)
+                };
+                let (av, bv) = (self.tbl.defs[uti(a)].variants.clone(), self.tbl.defs[uti(b)].variants.clone());
+                for(0..av.len()) { vk => if(vk < bv.len()) {
+                    for(0..av[vk].1.len()) { fk => if(fk < bv[vk].1.len()) {
+                        let (pf, cf) = (av[vk].1 [fk], bv[vk].1 [fk]);
+                        if(pf != a and { cf != b }) { let _ = self.unify_types(pf, cf, u, d + 1) }
+                    } }
+                } }
+            }
+        };
+        if(is_pat) { if(a != b) { fail() }; u.score = u.score + 5; return(a, @unify_types) };
+        let (pa, pb) = (is_num_ty(a) or { a == VT_BOOL }, is_num_ty(b) or { b == VT_BOOL });
+        let ca_u = a == VT_STR or { self.is_user(a) and { self.user_name(a) != "_opaq" } };
+        let cb_u = b == VT_STR or { self.is_user(b) and { self.user_name(b) != "_opaq" } };
+        let is_br = (a == VT_BOOL and { self.is_lang(b, self.result_ty) }) or { b == VT_BOOL and { self.is_lang(a, self.result_ty) } };
+        let bad_mix = u.check_mix and { (pa and { cb_u }) or { pb and { ca_u } } };
+        if(strict and { not(pa and { pb } or { is_br } or { (a >= VT_PTR or { b >= VT_PTR }) and { not(bad_mix) } }) }) { fail() };
+        a
+    }
+    fn unify_core(self: &mut Self, a0: u32, b0: u32, strict: Bool, check_mix: Bool, d: i64) -> u32 / Fail {
+        let mut u = UnifyState {
+            mode: if(strict) { UnifyMode::Strict } else { UnifyMode::Loose },
+            check_mix: check_mix, binds: Vec::new(), score: 0
+        };
+        self.unify_types(a0, b0, &mut u, d)
+    }
+    pub fn unify_loose(self: &mut Self, a0: u32, b0: u32) {
+        let (a, b) = (self.uf_deref(a0), self.uf_deref(b0));
+        if(a == b or { a == RN_NONE } or { b == RN_NONE } or { a == VT_NEVER } or { b == VT_NEVER }) {
+            return((), @unify_loose)
+        };
+        if(self.is_var(a) and { not(self.is_tv(b)) } and { not(self.is_assoc(b)) }) {
+            self.uf_bind(a, b); return((), @unify_loose)
+        };
+        let _ = handle({ let _ = self.unify_core(a, b, false, false, 0); () }) { r => r, fail(_k) => () };
+        ()
+    }
+    pub fn unify_strict(self: &mut Self, a0: u32, b0: u32, check_mix: Bool) -> (u32, Bool) {
+        let (a, b) = (self.uf_deref(a0), self.uf_deref(b0));
+        if(a == b or { a == RN_NONE } or { b == RN_NONE } or { a == VT_NEVER } or { b == VT_NEVER }
+            or { a == VT_UNIT } or { b == VT_UNIT }) {
+            return((if(a == VT_NEVER or { a == RN_NONE } or { a == VT_UNIT }) { b } else { a }, false), @unify_strict)
+        };
+        handle({ (self.unify_core(a, b, true, check_mix, 0), false) }) { r => r, fail(_k) => (a, true) }
+    }
+
+    // ---- Type Mapping, Substitution & Instantiation ----
+
+    fn needs_resolve(self: &Self, t: u32) -> Bool {
+        t >= TY_COMP_BASE or { self.args_idx(t) != RN_NONE } or { self.is_arr(t) }
+            or { self.user_name(t) == "_tup" }
+    }
+    fn map_vec_k(self: &mut Self, xs: &Vec<u32>, op: u8, args: &[u32], d: i64) -> (Vec<u32>, Bool) {
+        let (mut out, mut chg) = (Vec::with_capacity(xs.len()), false);
+        for(0..xs.len()) {
+            k =>
+                let nt = if(xs[k] == RN_NONE) { RN_NONE } else { self.ty_map_k(xs[k], op, args, d) };
+                if(nt != xs[k]) { chg = true }; out.push(nt)
+        };
+        (out, chg)
+    }
+    pub fn subst_vec(self: &mut Self, xs: &Vec<u32>, args: &[u32], d: i64) -> (Vec<u32>, Bool) {
+        self.map_vec_k(xs, 1u8, args, d)
+    }
+    fn ty_map_k(self: &mut Self, t0: u32, op: u8, args: &[u32], d: i64) -> u32 {
+        let (is_res, is_sub, is_st) = (op == 0u8, op == 1u8, op == 2u8);
+        if(d > (if(is_res) { 12 } else { 16 })) { return(if(is_st) { VT_PTR } else { t0 }, @ty_map_k) };
+        let mut t = t0;
+        while({ self.is_var(t) }) {
+            let r = self.uf_find(t);
+            let b = self.uf_var_parts(r).1;
+            if(b != RN_NONE) { t = b } else { return(if(is_st) { VT_PTR } else { t }, @ty_map_k) }
+        };
+        if(self.is_comp(t)) {
+            let (s, no_sub) = (*self.at(t), is_sub and { args.len() == 0 });
+            match(s) {
+                Ty::Assoc { is_static, base, name, qual } =>
+                    if(not(is_sub) and { self.is_gp(base) }) { return(t, @ty_map_k) };
+                    let nb = if(no_sub) { base } else { self.ty_map_k(base, op, args, d + 1) };
+                    let mut nq = qual;
+                    if(qual != 0u64 and { not(no_sub) }) {
+                        let (tn, qa) = (
+                            self.assoc_quals.items[(qual - 1u64) as usize].0.clone(),
+                            self.assoc_quals.items[(qual - 1u64) as usize].1.clone()
+                        );
+                        let (nqa, chg_q) = self.map_vec_k(&qa, op, args, d + 1);
+                        if(chg_q) { nq = self.intern_qual(tn.as_str(), &nqa) }
+                    };
+                    let res = self.resolve_assoc_q(nb, name, nq);
+                    let out = if(self.is_assoc(res)) {
+                        match(*self.at(res)) {
+                            Ty::Assoc { is_static: rs, base: rb, name: rn, qual: rq } if rs != is_static =>
+                                self.assoc_s(is_static, rb, rn, rq),
+                            _ => res
+                        }
+                    } else if(is_st) { self.ty_map_k(res, op, args, d + 1) } else { res };
+                    return(out, @ty_map_k),
+                Ty::Generic(gi_u) if is_sub =>
+                    let gi = gi_u as usize;
+                    return(if(gi < args.len() and { args[gi] != RN_NONE }) { args[gi] } else { t }, @ty_map_k),
+                Ty::Ptr(inn) =>
+                    if(no_sub) { return(t0, @ty_map_k) };
+                    let ninn = self.ty_map_k(inn, op, args, d + 1);
+                    return(if(ninn == inn) { t } else { self.ptr(ninn) }, @ty_map_k),
+                Ty::Ref { is_mut, inner, life } =>
+                    if(no_sub) { return(t0, @ty_map_k) };
+                    let ninn = self.ty_map_k(inner, op, args, d + 1);
+                    if(is_st and { self.is_ref(ninn) }) { return(ninn, @ty_map_k) };
+                    let nl = if(is_st) { 0u32 } else { life };
+                    return(if(ninn == inner and { nl == life }) { t } else { self.ref_life(is_mut, ninn, nl) }, @ty_map_k),
+                Ty::Fn { is_pure, ret, sig, eff, variance } =>
+                    if(no_sub) { return(t0, @ty_map_k) };
+                    if(is_st) {
+                        return(if(variance == 0u8 and { eff == 0u64 }) { t } else { self.fn_ty(is_pure, ret, sig, 0u64, 0u8) }, @ty_map_k)
+                    };
+                    let nret = self.ty_map_k(ret, op, args, d + 1);
+                    let mut nsig = sig;
+                    if(sig != RN_NONE) {
+                        let need_r = not(is_res) or {
+                            any_of(self.fn_sigs.items[sig as usize].len()) {
+                                k => self.needs_resolve(self.fn_sigs.items[sig as usize][k])
+                            }
+                        };
+                        if(need_r) {
+                            let ps = self.fn_sigs.items[sig as usize].clone();
+                            let (nps, chg_p) = self.map_vec_k(&ps, op, args, d + 1);
+                            if(chg_p) { nsig = self.intern_sig(&nps) }
+                        }
+                    };
+                    return(if(nret == ret and { nsig == sig }) { t } else { self.fn_ty(is_pure, nret, nsig, eff, variance) }, @ty_map_k),
+                _ => ()
+            }
+        };
+        if(is_sub and { args.len() == 0 }) { return(t0, @ty_map_k) };
+        if(not(is_st) and { self.is_arr(t) }) {
+            let (et, ln) = self.arr_elem_len(t);
+            let (net, mut nln) = (self.ty_map_k(et, op, args, d + 1), ln);
+            if(is_sub and { ln >= ARR_GP_BIT }) {
+                let gi = (ln - ARR_GP_BIT) as usize;
+                if(gi < args.len() and { self.is_nat(args[gi]) }) { nln = self.inner(args[gi]) }
+            };
+            return(if(net == et and { nln == ln }) { t } else { self.array(net, nln) }, @ty_map_k)
+        };
+        if(not(self.is_user(t))) { return(t, @ty_map_k) };
+        if(self.user_name(t) == "_tup") {
+            if(is_res and { not(any_of(self.td(t).fields.len()) { i => self.needs_resolve(self.td(t).fields[i].1) }) }) {
+                return(t, @ty_map_k)
+            };
+            let (sf, mut nf, mut chg) = (self.td(t).fields.clone(), Vec::new(), false);
+            for(0..sf.len()) {
+                i =>
+                    let (nt, is_sp) = (self.ty_map_k(sf[i].1, op, args, d + 1), sf[i].0.as_str() == "..");
+                    if(nt != sf[i].1 or { is_sp and { is_sub } }) { chg = true };
+                    if(is_sp) { self.push_tup_spread(nt, &mut nf) } else { nf.push((u_id(nf.len() as u32), nt)) }
+            };
+            return(if(not(chg)) { t } else if(nf.len() == 0) { VT_UNIT } else { self.mk_tup(nf) }, @ty_map_k)
+        };
+        let ia = self.args_idx(t);
+        if(ia != RN_NONE) {
+            let need_ia = not(is_res) or {
+                any_of(self.inst_args.items[ia as usize].2.len()) {
+                    k => self.needs_resolve(self.inst_args.items[ia as usize].2 [k])
+                }
+            };
+            if(not(need_ia)) { return(t, @ty_map_k) };
+            let (base_tid, cur_a) = (self.inst_args.items[ia as usize].0, self.inst_args.items[ia as usize].2.clone());
+            let (nargs, chg) = self.map_vec_k(&cur_a, op, args, d + 1);
+            return(if(chg) { self.inst_d(base_tid, &nargs, d + 1) } else { t }, @ty_map_k)
+        };
+        if(is_sub and { self.has(t, TP_GP) or { self.ty_meta[uti(t)].n_tparams > 0u32 } }) {
+            let n_tp = self.ty_meta[uti(t)].n_tparams as usize;
+            if(n_tp > 0 and { n_tp < args.len() }) {
+                let mut sa = Vec::with_capacity(n_tp);
+                for(0..n_tp) { k => sa.push(args[k]) };
+                return(self.inst_d(t, &sa, d + 1), @ty_map_k)
+            };
+            return(self.inst_d(t, args, d + 1), @ty_map_k)
+        };
+        t
+    }
+    pub fn resolve(self: &mut Self, t: u32) -> u32 {
+        if(t < VT_USER_BASE or { not(self.needs_resolve(t)) }) { t }
+        else { self.ty_map_k(t, 0u8, &[], 0) }
+    }
+    pub fn resolve_vec(self: &mut Self, xs: &Vec<u32>) -> Vec<u32> {
+        self.map_vec_k(xs, 0u8, &[], 0).0
+    }
+    pub fn subst(self: &mut Self, t: u32, args: &Vec<u32>) -> u32 { self.ty_map_k(t, 1u8, args, 0) }
+    pub fn strip_tv(self: &mut Self, t: u32, d: i64) -> u32 {
+        if(t < VT_USER_BASE) { t } else { self.ty_map_k(t, 2u8, &[], d) }
+    }
+    pub fn populate_inst(self: &mut Self, bti: usize, nti: usize, cargs: &Vec<u32>, d: i64) {
+        if(d > 16 or { self.ty_meta[nti].pop_st != 0u8 }) { return((), @populate_inst) };
+        let need_f = self.tbl.defs[nti].fields.len() == 0 and { self.tbl.defs[bti].fields.len() > 0 };
+        let need_v = self.tbl.defs[nti].variants.len() == 0 and { self.tbl.defs[bti].variants.len() > 0 };
+        if(not(need_f) and { not(need_v) }) { return((), @populate_inst) };
+        self.ty_meta[nti].pop_st = 1u8;
+        if(need_f) {
+            let (old, mut nf) = (self.tbl.defs[bti].fields.clone(), Vec::new());
+            for(0..old.len()) { fk => nf.push((old[fk].0.clone(), self.ty_map_k(old[fk].1, 1u8, cargs, d + 1))) };
+            self.tbl.defs[nti].fields = nf;
+            self.tbl.layout_struct_at(nti)
+        };
+        if(need_v) {
+            let (old, mut nv) = (self.tbl.defs[bti].variants.clone(), Vec::new());
+            for(0..old.len()) { vk => nv.push((old[vk].0.clone(), self.map_vec_k(&old[vk].1, 1u8, cargs, d + 1).0)) };
+            self.tbl.defs[nti].variants = nv; self.tbl.defs[nti].var_fnames = self.tbl.defs[bti].var_fnames.clone()
+        };
+        self.ty_meta[nti].pop_st = 2u8
+    }
+    pub fn inst_d(self: &mut Self, tid0: u32, args: &[u32], d: i64) -> u32 {
+        if(d > 16 or { not(self.is_user(tid0)) } or { args.len() == 0 }) { return(tid0, @inst_d) };
+        let ia0 = self.args_idx(tid0);
+        let base_tid = if(ia0 != RN_NONE) { self.inst_args.items[ia0 as usize].0 } else { tid0 };
+        let bti = uti(base_tid);
+        let (mut cargs, mut is_id, mut h) = (Vec::with_capacity(args.len()), true, hash_mix(HASH_INIT, base_tid as u64));
+        for(0..args.len()) {
+            i =>
+                let ai = if(args[i] == RN_NONE) { RN_NONE } else { self.ty_map_k(args[i], 0u8, &[], d + 1) };
+                if(not(self.is_gp(ai) and { self.inner(ai) == (i as u32) })) { is_id = false };
+                cargs.push(ai); h = hash_mix(h, ai as u64)
+        };
+        if(cargs.len() < (self.ty_meta[bti].n_tparams as usize)) {
+            if(HashMap::get(&self.ty_defaults, &base_tid)) {
+                dv =>
+                    let defs = dv.clone();
+                    while({ cargs.len() < defs.len() }) {
+                        let k = cargs.len(); let dk = defs[k]; if(dk == RN_NONE) { break(()) };
+                        let ai = self.ty_map_k(dk, 1u8, &cargs, d + 1);
+                        if(not(self.is_gp(ai) and { self.inner(ai) == (k as u32) })) { is_id = false };
+                        cargs.push(ai); h = hash_mix(h, ai as u64)
+                    }
+            }
+        };
+        if(is_id) { return(base_tid, @inst_d) };
+        if(base_tid == self.result_ty and { cargs.len() == 2 } and { cargs[0] == VT_UNIT } and { cargs[1] == VT_UNIT }) {
+            return(VT_BOOL, @inst_d)
+        };
+        if(intern_find(&self.inst_args, h) { ia => ia.0 == base_tid and { vec_u32_eq(&ia.2, &cargs) } }) {
+            ii =>
+                let hit = self.inst_args.items[ii as usize].1;
+                if(d < 16 and { self.ty_meta[uti(hit)].pop_st == 0u8 }) { self.populate_inst(bti, uti(hit), &cargs, d + 1) };
+                return(hit, @inst_d)
+        };
+        let ntid = self.mk_typedef(self.tbl.defs[bti].name.clone(), self.tbl.defs[bti].is_enum);
+        let nti = uti(ntid);
+        self.tbl.defs[nti].is_repr_c = self.tbl.defs[bti].is_repr_c;
+        self.ty_meta[nti].ia = intern_insert(&mut self.inst_args, h, (base_tid, ntid, cargs.clone()));
+        self.populate_inst(bti, nti, &cargs, d + 1);
+        ntid
+    }
+    pub fn inst(self: &mut Self, tid0: u32, args: &[u32]) -> u32 { self.inst_d(tid0, args, 0) }
+    pub fn bind_gp_tvs(self: &mut Self, n: usize, init: &Vec<u32>) -> Vec<u32> {
+        let mut tvs = Vec::with_capacity(n);
+        for(0..n) { i => tvs.push(if(i < init.len() and { init[i] != RN_NONE }) { init[i] } else { self.fresh_tv() }) };
+        tvs
+    }
+    pub fn read_gp_tvs(self: &mut Self, tvs: &Vec<u32>) -> Vec<u32> {
+        let mut o = Vec::with_capacity(tvs.len());
+        for(0..tvs.len()) { i => let r = self.resolve(tvs[i]); o.push(if(self.is_var(r)) { RN_NONE } else { r }) };
+        o
+    }
+    pub fn infer_gp_pair(self: &mut Self, pat: u32, conc: u32, tvs: &Vec<u32>) {
+        if(conc == RN_NONE or { self.is_tv(conc) } or { tvs.len() == 0 }) { return((), @infer_gp_pair) };
+        let prev = self.infer_tvs.clone(); self.infer_tvs = tvs.clone();
+        let sp = self.subst(pat, tvs); self.unify_loose(sp, conc); self.infer_tvs = prev
+    }
+
+    // ---- Unified SLG Trait & Method Solver ----
+
+    pub fn mk_trait_ref(self: &mut Self, tr_nm: &str, qidx: u64) -> TraitRef {
+        TraitRef { name_id: if(tr_nm.len() == 0) { RN_NONE } else { intern_str(&mut self.trait_names, tr_nm) }, qidx: qidx }
+    }
+    fn trait_ref_name<'a>(self: &'a Self, tr: TraitRef) -> &'a str {
+        if(tr.qidx != 0u64) { self.assoc_quals.items[(tr.qidx - 1u64) as usize].0.as_str() }
+        else if(tr.name_id != RN_NONE) { self.trait_names.items[tr.name_id as usize].as_str() }
+        else { "" }
+    }
+    pub fn register_impl(self: &mut Self, tgt_key: String, mut imp: ImplRec) -> usize {
+        let idx = self.impls.len();
+        imp.tgt_key = tgt_key.clone();
+        if(imp.trait_nm.len() > 0) { let _ = HashMap::insert(&mut self.trait_has_impl, imp.trait_nm.clone(), 1u32) };
+        self.impls.push(imp);
+        if(tgt_key.len() > 0) { HashMap::push_at(&mut self.impl_buckets, tgt_key, idx as u32) };
+        idx
+    }
+    pub fn add_impl_method(self: &mut Self, ii: usize, name: String, fn_idx: u32, p1_ty: u32) {
+        if(ii >= self.impls.len()) { return((), @add_impl_method) };
+        let (mi, itid) = (self.impls[ii].methods.len() as u32, self.impls[ii].target_tid);
+        let (is_inh, tk) = (self.impls[ii].trait_nm.len() == 0, self.impls[ii].tgt_key.as_str());
+        let hk = hash_str(hash_str(HASH_INIT, tk), name.as_str());
+        let ok_fast = is_inh and { tk.len() > 0 } and { tk != "_tup" } and { tk != "_fn" }
+            and { self.impls[ii].where_traits.len() == 0 } and { not(self.is_conc_inst(itid)) }
+            and { itid == RN_NONE or { not(self.is_ref(itid)) } };
+        let inv = (not(is_inh) and { itid != RN_NONE } and { self.is_ref(itid) }) or { is_inh and { not(ok_fast) } };
+        self.impls[ii].methods.push(ImplMethod { name: name, fn_idx: fn_idx, p1_ty: p1_ty });
+        if(inv or { ok_fast and { HashMap::get(&self.fast_inh, &hk).is_some() } }) {
+            let _ = HashMap::insert(&mut self.fast_inh, hk, (RN_NONE, RN_NONE))
+        } else if(ok_fast) {
+            let _ = HashMap::insert(&mut self.fast_inh, hk, (ii as u32, mi))
+        }
+    }
+    fn trait_wants_ref_impl(self: &Self, seg: &str, recv_ty0: u32) -> Bool {
+        if(not(self.is_ref(recv_ty0))) { return(false, @trait_wants_ref_impl) };
+        if(HashMap::get_or(&self.trait_ref_self, &seg, false)) { self.is_ref(self.inner(recv_ty0)) } else { true }
+    }
+    pub fn find_trait_default(self: &Self, tr: &str, seg: &str) -> u32 {
+        if(HashMap::get(&self.trait_defaults, &tr)) {
+            bkt =>
+                let mut k = bkt.len();
+                while({ k > 0 }) { k = k - 1; if(bkt[k].0.as_str() == seg) { return(bkt[k].1, @find_trait_default) } }
+        };
+        RN_NONE
+    }
+    fn is_conc_inst(self: &Self, itid: u32) -> Bool {
+        itid != RN_NONE and { itid >= VT_USER_BASE } and { not(self.has(itid, TP_GP)) }
+            and { self.is_ptr(itid) or { self.args_idx(itid) != RN_NONE } }
+    }
+    pub fn lookup_impl_key(self: &Self, tgt_key: &str, mode: ClauseMode, tr: &str, nm: &str) -> u32 {
+        let mut fb = RN_NONE;
+        if(HashMap::get(&self.impl_buckets, &tgt_key)) {
+            bkt =>
+                let mut k = bkt.len();
+                while({ k > 0 }) {
+                    k = k - 1;
+                    let cur = bkt[k]; let imp = &self.impls[cur as usize];
+                    if(mode is ClauseMode::Method and { self.is_conc_inst(imp.target_tid) }) { continue(()) };
+                    let h = impl_hit(imp, mode, tr, nm).0;
+                    if(h != RN_NONE) {
+                        if(not(mode is ClauseMode::Method) or { tr.len() > 0 } or { imp.trait_nm.len() == 0 }) {
+                            return(if(mode is ClauseMode::Effs) { cur } else { h }, @lookup_impl_key)
+                        };
+                        if(tgt_key != "_gen" and { fb == RN_NONE }) { fb = h }
+                    }
+                }
+        };
+        fb
+    }
+    pub fn deref_target_ro(self: &Self, recv_ty: u32) -> u32 {
+        let rk = self.impl_key(recv_ty);
+        let raw = if(rk.len() > 0) { self.lookup_impl_key(rk, ClauseMode::AssocTy, "Deref", "Target") } else { RN_NONE };
+        if(raw == RN_NONE) { RN_NONE }
+        else if(self.is_gp(raw)) { self.arg_at(recv_ty, self.inner(raw) as usize) } else { raw }
+    }
+    pub fn count_trait_impls(self: &Self, tr: &str, tg_raw: &str) -> u32 {
+        let (ts, mut cnt) = (last_seg(tr), 0u32);
+        for(0..self.impls.len()) {
+            i => if(self.impls[i].trait_nm.as_str() == ts and { self.impls[i].target_raw.as_str() == tg_raw }) { cnt = cnt + 1u32 }
+        };
+        cnt
+    }
+    fn match_impl_head(
+        self: &mut Self, itid: u32, ita: &Vec<u32>, base: u32, q_args: &[u32], n_tp: usize, req_ar: Bool
+    ) -> Option<(i64, Vec<u32>)> {
+        probe_opt(self) {
+            te =>
+                let mut u = UnifyState { mode: UnifyMode::Pat, check_mix: false, binds: Vec::filled(n_tp, RN_NONE), score: 0 };
+                if(q_args.len() > 0 and { ita.len() == q_args.len() }) {
+                    for(0..q_args.len()) { k => let _ = te.unify_types(ita[k], q_args[k], &mut u, 0); () }
+                } else if(req_ar and { q_args.len() > 0 } and { ita.len() > 0 }) { fail() };
+                let _ = te.unify_types(itid, base, &mut u, 0);
+                (u.score, u.binds)
+        }
+    }
+    fn prove_where_traits(self: &mut Self, wtr: &Vec<(u32, String)>, bs: &Vec<u32>) -> Bool {
+        if(wtr.len() == 0) { return(true, @prove_where_traits) };
+        let mut trs = Vec::with_capacity(wtr.len());
+        for(0..wtr.len()) { wi => trs.push(self.mk_trait_ref(wtr[wi].1.as_str(), 0u64)) };
+        with_solver(self) {
+            te => probe(te) {
+                _ => for(0..wtr.len()) {
+                    wi =>
+                        let ti = wtr[wi].0 as usize;
+                        if(ti < bs.len() and { bs[ti] != RN_NONE } and { not(solver_prove(bs[ti], trs[wi])) }) { fail() }
+                }
+            }
+        }
+    }
+    pub fn solve_impl_clause(
+        self: &mut Self, base: u32, tr_nm: &str, q_args: &[u32], mode: ClauseMode, nm: &str, rhs_ty: u32, is_qual: Bool
+    ) -> (u32, u32, Vec<u32>) {
+        let (is_meth, has_tr) = (mode is ClauseMode::Method, tr_nm.len() > 0);
+        let rty = if(is_meth and { not(is_qual) }) {
+            if(rhs_ty != RN_NONE) { self.unwrap_ref(base) } else { self.deref1(base) }
+        } else { base };
+        let rrhs = if(rhs_ty != RN_NONE) { self.resolve(rhs_ty) } else { RN_NONE };
+        let (rrhs_ref, rrhs_u) = if(rrhs != RN_NONE) { (self.is_ref(rrhs), self.unwrap_ref(rrhs)) } else { (false, RN_NONE) };
+        let (is_r, wants_ref) = (self.is_ref(base), is_meth and { not(is_qual) } and { self.trait_wants_ref_impl(nm, base) });
+        let mut hits: Vec<(u8, u32, u32, u8, i64)> = Vec::new();
+        let do_where0 = {
+            let tk = self.impl_key(if(is_meth) { rty } else { base });
+            let rrhs_k = if(rrhs_u != RN_NONE) { self.impl_key(rrhs_u) } else { "" };
+            let n_bkts = if(is_meth and { tk == "Bool" }) { 4usize } else { 3usize };
+            for(0..n_bkts) {
+                bkt =>
+                    let bk_s = if(bkt == 0) { tk }
+                    else if(bkt == 1 and { is_r } and { not(is_meth) or { has_tr } }) { "_ref_gen" }
+                    else if(bkt == 2 and { tk != "_gen" } and { not(is_meth) or { has_tr } }) { "_gen" }
+                    else if(bkt == 3) { "Result" } else { "" };
+                    if(bk_s.len() == 0) { continue(()) };
+                    if(HashMap::get(&self.impl_buckets, &bk_s)) {
+                        ids =>
+                            let mut k = ids.len();
+                            while({ k > 0 }) {
+                                k = k - 1;
+                                let cur = ids[k]; let imp = &self.impls[cur as usize];
+                                let (mut hit, p1_ty) = impl_hit(imp, mode, tr_nm, nm);
+                                let mut fl = if(imp.trait_nm.len() == 0) { 1u8 } else { 0u8 };
+                                if(hit == RN_NONE and { is_meth } and { has_tr }
+                                    and { imp.trait_nm.as_str() == tr_nm } and { bkt == 0 or { bkt == 3 } }) {
+                                    let df = if(imp.is_empty_body and { tr_nm == "Eq" }
+                                        and { nm == "==" or { nm == "eq" } } and { self.default_eq_fn != RN_NONE }) {
+                                        self.default_eq_fn
+                                    } else { self.find_trait_default(tr_nm, nm) };
+                                    if(df != RN_NONE) { hit = df; fl = fl | 2u8 }
+                                };
+                                if(hit == RN_NONE) { continue(()) };
+                                let mut rhs_b = 0i64;
+                                if(is_meth and { not(is_qual) } and { p1_ty != RN_NONE } and { rrhs_k.len() > 0 } and { rrhs_k != "_gen" }) {
+                                    let p1 = self.uf_deref(p1_ty);
+                                    let mut p1_u = p1;
+                                    while({ self.is_ref(p1_u) }) { p1_u = self.uf_deref(self.inner(p1_u)) };
+                                    let p1_k = self.impl_key(p1_u);
+                                    if(p1_k == rrhs_k) { rhs_b = if(self.is_ref(p1) == rrhs_ref) { 500i64 } else { 300i64 } }
+                                    else if(p1_k.len() > 0 and { p1_k != "_gen" } and { not(rrhs_u == VT_I64 and { is_num_ty(p1_u) }) }) {
+                                        rhs_b = -15000i64
+                                    }
+                                };
+                                hits.push((bkt as u8, cur, hit, fl, rhs_b))
+                            }
+                    }
+            };
+            is_meth and { is_qual or { tk == "_tup" } or { tk == "_fn" } }
+        };
+        if(hits.len() == 0) { return((RN_NONE, RN_NONE, Vec::new()), @solve_impl_clause) };
+        let (mut best_v, mut best_ii, mut best_bs, mut best_sc) = (RN_NONE, RN_NONE, Vec::new(), -1000000i64);
+        for(0..hits.len()) {
+            hi =>
+                let (bkt_u, cur, hit, fl, rhs_b) = hits[hi];
+                let (bkt, ci) = (bkt_u as usize, cur as usize);
+                let (itid, intp) = (self.impls[ci].target_tid, self.impls[ci].n_tparams);
+                let imp_is_ref = is_meth and { itid != RN_NONE } and { self.is_ref(itid) };
+                let (m_itid, m_base, ref_b) = if(not(is_meth) or { is_qual }) { (itid, base, 0i64) }
+                else if(wants_ref and { imp_is_ref }) {
+                    (itid, base, if(bkt == 0 and { (fl & 1u8) == 0u8 }) { 200000i64 } else { 2000i64 })
+                }
+                else if(not(wants_ref) and { not(imp_is_ref) }) { (itid, rty, 2000i64) }
+                else if(wants_ref and { not(imp_is_ref) }) { (itid, rty, 1000i64) }
+                else if(bkt == 0) { (self.inner(itid), rty, 0i64) }
+                else { continue(()) };
+                let matched = if(bkt == 3) {
+                    if(not(self.is_conc_inst(itid))) { Some((1i64, Vec::new())) } else { None }
+                } else if(m_itid == RN_NONE) {
+                    if(bkt == 0) {
+                        let ia_b = self.args_idx(m_base);
+                        let bs0 = if(self.is_arr(m_base)) { Vec::from_array([self.arr_elem_len(m_base).0]) }
+                        else if(ia_b != RN_NONE) { self.inst_args.items[ia_b as usize].2.clone() }
+                        else { Vec::new() };
+                        Some((1i64, bs0))
+                    } else { None }
+                } else if(intp == 0 and { q_args.len() == 0 } and { m_itid == m_base }) {
+                    Some((5i64, Vec::new()))
+                } else {
+                    let ita = if(q_args.len() > 0) { self.impls[ci].trait_arg_tys.clone() } else { Vec::new() };
+                    let m0 = self.match_impl_head(m_itid, &ita, m_base, q_args, intp, not(is_qual));
+                    if(m0.is_some()) { m0 }
+                    else if(is_meth and { bkt == 0 } and { not(is_qual) } and { self.is_user(m_base) }
+                        and { self.args_idx(m_base) == RN_NONE } and { self.ty_meta[uti(m_base)].n_tparams > 0u32 }
+                        and { self.base_user(m_itid) == m_base } and { not(self.is_conc_inst(m_itid)) }) {
+                        Some((1i64, Vec::new()))
+                    } else { None }
+                };
+                if(matched) {
+                    (sc0, bs) =>
+                        if((do_where0 or { bkt == 1 } or { bkt == 2 }) and { self.impls[ci].where_traits.len() > 0 }) {
+                            let wtr = self.impls[ci].where_traits.clone();
+                            if(not(self.prove_where_traits(&wtr, &bs))) { continue(()) }
+                        };
+                        if(not(is_meth)) {
+                            let sc = sc0 + (if(bkt == 0 and { m_itid != RN_NONE }) { 1i64 } else { 0i64 });
+                            if(sc >= best_sc and { m_itid != RN_NONE or { sc > best_sc } }) {
+                                best_sc = sc; best_v = hit; best_ii = cur; best_bs = bs
+                            };
+                            continue(())
+                        };
+                        let inh_b = if(not(has_tr) and { (fl & 1u8) != 0u8 }) { 100000i64 } else { 0i64 };
+                        let bkt_b = if((fl & 2u8) != 0u8) { if(bkt == 0) { 8000i64 } else { 4000i64 } }
+                        else if(bkt == 0) { 10000i64 } else if(bkt == 3) { 5000i64 }
+                        else if(bkt == 1) { 2000i64 } else { 0i64 };
+                        let sc = inh_b + bkt_b + ref_b + rhs_b + sc0;
+                        if(sc > best_sc) { best_sc = sc; best_v = hit; best_ii = cur; best_bs = bs }
+                }
+        };
+        (best_v, best_ii, best_bs)
+    }
+    pub fn apply_assoc_bounds(
+        self: &mut Self, abds: &Vec<(u32, u32, u32, String)>, ty_args: &mut Vec<u32>, d: i64
+    ) {
+        if(d > 10) { return((), @apply_assoc_bounds) };
+        for(0..6) {
+            _ =>
+                let mut chg = false;
+                for(0..abds.len()) {
+                    bi =>
+                        let (lhs_t, aid, ir) = (abds[bi].0, abds[bi].1, abds[bi].2 as usize);
+                        if(ir >= ty_args.len() or { ty_args[ir] != RN_NONE }) { continue(()) };
+                        let sub = self.subst(lhs_t, ty_args);
+                        let lt = self.resolve(sub);
+                        let has_sp_gp = self.user_name(lt) == "_tup" and {
+                            let fs = &self.td(lt).fields;
+                            any_of(fs.len()) { k => fs[k].0.as_str() == ".." and { self.is_gp(fs[k].1) } }
+                        };
+                        if(self.is_gp(lt) or { self.is_tv(lt) } or { self.is_assoc(lt) } or { has_sp_gp }) { continue(()) };
+                        if(aid == RN_NONE) {
+                            if(self.is_comp_fn(lt)) {
+                                if(self.fn_sig(lt)) { ps => ty_args[ir] = self.tup_from(&ps); chg = true }
+                            }
+                        } else {
+                            let qidx = if(abds[bi].3.len() > 0) { self.intern_qual(abds[bi].3.as_str(), &Vec::new()) } else { 0u64 };
+                            let tr = self.mk_trait_ref(abds[bi].3.as_str(), qidx);
+                            let pt = self.solve_goal(Goal::Normalize(lt, tr, aid, RN_NONE)).1;
+                            if(not(self.is_assoc(pt))) { ty_args[ir] = pt; chg = true }
+                        }
+                };
+                if(not(chg)) { break(()) }
+        }
+    }
+    fn solve_builtin_assoc(self: &mut Self, base: u32, tr_nm: &str, qa: &[u32], anm: &str) -> u32 {
+        if(self.is_comp_fn(base)) {
+            if(anm == "Output") { return(self.inner(base), @solve_builtin_assoc) };
+            if(anm == "Args") {
+                if(self.fn_sig(base)) { ps => return(self.mk_nested_tup(&ps), @solve_builtin_assoc) }
+            }
+        };
+        if(base == VT_UNIT or { self.user_name(base) == "_tup" }) {
+            let mut es: Vec<u32> = Vec::new();
+            if(base != VT_UNIT) {
+                let fs = &self.td(base).fields;
+                for(0..fs.len()) { k => es.push(fs[k].1) }
+            };
+            let is_t = tr_nm.len() == 0;
+            if((is_t or { tr_nm == "Tuple" }) and { anm == "Nested" }) { return(self.mk_nested_tup(&es), @solve_builtin_assoc) };
+            if((is_t or { tr_nm == "SplitFirst" }) and { es.len() > 0 }) {
+                if(anm == "First") { return(es[0], @solve_builtin_assoc) };
+                if(anm == "Rest") {
+                    if(es.len() == 1) { return(VT_UNIT, @solve_builtin_assoc) };
+                    let mut rs = Vec::with_capacity(es.len() - 1);
+                    for(1..es.len()) { k => rs.push(es[k]) };
+                    return(self.tup_from(&rs), @solve_builtin_assoc)
+                }
+            };
+            if(anm == "Out" and { qa.len() == 1 } and { tr_nm == "Prepend" or { tr_nm == "Push" } }) {
+                let mut out = Vec::with_capacity(es.len() + 1);
+                if(tr_nm == "Prepend") { out.push(qa[0]) };
+                for(0..es.len()) { k => out.push(es[k]) };
+                if(tr_nm == "Push") { out.push(qa[0]) };
+                return(self.tup_from(&out), @solve_builtin_assoc)
+            }
+        };
+        RN_NONE
+    }
+    fn goal_cache_hit(self: &Self, gk: u64, fb: u32) -> Option<(Bool, u32, u32)> {
+        match(HashMap::get(&self.goal_table, &gk)) {
+            Some(gr) => Some(match(*gr) {
+                GoalResult::Solved { out_ty, impl_idx } => (true, out_ty, impl_idx),
+                _ => (false, fb, RN_NONE)
+            }),
+            None => None
+        }
+    }
+    pub fn solve_goal(self: &mut Self, goal: Goal) -> (Bool, u32, u32) {
+        match(goal) {
+            Goal::Unify(a, b) =>
+                let ok = probe(self) { te => let _ = te.unify_core(a, b, true, false, 0); () };
+                (ok, if(ok) { self.resolve(a) } else { a }, RN_NONE),
+            Goal::Implements(ty0, tr) =>
+                let ty = self.resolve(ty0);
+                if(ty == RN_NONE or { self.is_tv(ty) } or { self.is_assoc(ty) }) { return((true, ty, RN_NONE), @solve_goal) };
+                {
+                    let tn = self.trait_ref_name(tr);
+                    if(in_pipe_set("|Fn|FnMut|FnOnce|", tn)) { return((self.is_fn(ty), ty, RN_NONE), @solve_goal) };
+                    if(HashMap::get_or(&self.trait_has_impl, &tn, RN_NONE) == RN_NONE) { return((true, ty, RN_NONE), @solve_goal) }
+                };
+                let gk = hash_mix(hash_mix(1u64, ty as u64), hash_mix(tr.name_id as u64, tr.qidx));
+                if(self.goal_cache_hit(gk, RN_NONE)) { r => return(r, @solve_goal) };
+                let tr_nm = String::from(self.trait_ref_name(tr));
+                let q_args = if(tr.qidx != 0u64) { self.assoc_quals.items[(tr.qidx - 1u64) as usize].1.clone() } else { Vec::new() };
+                let _ = HashMap::insert(&mut self.goal_table, gk, GoalResult::InProgress);
+                let (hit, ii, _) = self.solve_impl_clause(ty, tr_nm.as_str(), &q_args, ClauseMode::Implements, "", RN_NONE, false);
+                let ok = hit != RN_NONE;
+                let _ = HashMap::insert(
+                    &mut self.goal_table,
+                    gk,
+                    if(ok) { GoalResult::Solved { out_ty: hit, impl_idx: ii } }
+                    else { GoalResult::Failed }
+                );
+                (ok, hit, ii),
+            Goal::Normalize(base0, tr, aid, want_out) =>
+                let base = self.uf_deref(base0);
+                let stub = self.assoc_s(false, base, aid, tr.qidx);
+                if((aid as usize) >= self.assoc_names.items.len() or { self.is_tv(base) }
+                    or { self.is_assoc(base) }) {
+                    let out = if((aid as usize) >= self.assoc_names.items.len()) {
+                        self.assoc_s(false, base0, aid, tr.qidx)
+                    } else { stub };
+                    return((false, out, RN_NONE), @solve_goal)
+                };
+                let gk = hash_mix(
+                    hash_mix(2u64, pack_u64(base, aid)),
+                    hash_mix(tr.name_id as u64, tr.qidx)
+                );
+                if(self.goal_cache_hit(gk, stub)) {
+                    r =>
+                        if(r.0 and { want_out != RN_NONE }) { self.unify_loose(r.1, want_out) };
+                        return(r, @solve_goal)
+                };
+                let anm = self.assoc_names.items[aid as usize].clone();
+                let tr_nm = String::from(self.trait_ref_name(tr));
+                let q_args = if(tr.qidx != 0u64) {
+                    self.assoc_quals.items[(tr.qidx - 1u64) as usize].1.clone()
+                } else { Vec::new() };
+                let bi = self.solve_builtin_assoc(base, tr_nm.as_str(), &q_args, anm.as_str());
+                if(bi != RN_NONE) {
+                    if(want_out != RN_NONE) { self.unify_loose(bi, want_out) };
+                    return((true, bi, RN_NONE), @solve_goal)
+                };
+                let _ = HashMap::insert(&mut self.goal_table, gk, GoalResult::InProgress);
+                let (mut raw, mut ii, mut bs) = self.solve_impl_clause(
+                    base, tr_nm.as_str(), &q_args, ClauseMode::AssocTy, anm.as_str(), RN_NONE, false
+                );
+                if(raw == RN_NONE and { self.is_ref(base) }) {
+                    let inn = self.inner(base);
+                    let m2 = self.solve_impl_clause(
+                        inn, tr_nm.as_str(), &q_args, ClauseMode::AssocTy, anm.as_str(), RN_NONE,
+                        false
+                    );
+                    raw = m2.0; ii = m2.1; bs = m2.2
+                };
+                if(raw == RN_NONE) {
+                    let _ = HashMap::insert(&mut self.goal_table, gk, GoalResult::Failed);
+                    return((false, stub, RN_NONE), @solve_goal)
+                };
+                if(ii != RN_NONE and { (ii as usize) < self.impls.len() }
+                    and { self.impls[ii as usize].assoc_bounds.len() > 0 }) {
+                    let ab = self.impls[ii as usize].assoc_bounds.clone();
+                    self.apply_assoc_bounds(&ab, &mut bs, 1)
+                };
+                let res0 = self.ty_map_k(raw, 1u8, &bs, 1);
+                let res = if(self.is_assoc(res0) and { res0 != stub }) {
+                    match(*self.at(res0)) {
+                        Ty::Assoc { base: rb, name: rn, qual: rq, .. } =>
+                            self.resolve_assoc_q(rb, rn, rq),
+                        _ => res0
+                    }
+                } else { res0 };
+                if(self.has(res, TP_VAR)) { let _ = HashMap::remove(&mut self.goal_table, &gk) }
+                else {
+                    let _ = HashMap::insert(
+                        &mut self.goal_table,
+                        gk,
+                        GoalResult::Solved { out_ty: res, impl_idx: ii }
+                    )
+                };
+                if(want_out != RN_NONE) { self.unify_loose(res, want_out) };
+                (true, res, ii),
+            Goal::Method(self_ty0, tr, name_id, rhs_ty0) =>
+                let self_ty = self.resolve(self_ty0);
+                let rhs_ty = if(rhs_ty0 != RN_NONE) { self.resolve(rhs_ty0) } else { RN_NONE };
+                if((name_id as usize) >= self.assoc_names.items.len()) {
+                    return((false, RN_NONE, RN_NONE), @solve_goal)
+                };
+                let can_cache = (tr.name_id != RN_NONE or { tr.qidx != 0u64 })
+                    and { self_ty != RN_NONE } and { not(self.has(self_ty, TP_VAR)) }
+                    and { rhs_ty == RN_NONE or { not(self.has(rhs_ty, TP_VAR)) } };
+                let gk = if(can_cache) {
+                    let h1 = hash_mix(3u64, pack_u64(self_ty, name_id));
+                    hash_mix(hash_mix(h1, pack_u64(tr.name_id, rhs_ty)), tr.qidx)
+                } else { 0u64 };
+                if(can_cache) {
+                    if(self.goal_cache_hit(gk, RN_NONE)) { r => return(r, @solve_goal) };
+                    let _ = HashMap::insert(&mut self.goal_table, gk, GoalResult::InProgress)
+                };
+                let mnm = self.assoc_names.items[name_id as usize].clone();
+                let tr_nm = String::from(self.trait_ref_name(tr));
+                let q_args = if(tr.qidx != 0u64) {
+                    self.assoc_quals.items[(tr.qidx - 1u64) as usize].1.clone()
+                } else { Vec::new() };
+                let (fn_idx, ii, _) = self.solve_impl_clause(
+                    self_ty, tr_nm.as_str(), &q_args, ClauseMode::Method, mnm.as_str(), rhs_ty,
+                    false
+                );
+                let ok = fn_idx != RN_NONE;
+                if(can_cache) {
+                    let _ = HashMap::insert(
+                        &mut self.goal_table,
+                        gk,
+                        if(ok) { GoalResult::Solved { out_ty: fn_idx, impl_idx: ii } }
+                        else { GoalResult::Failed }
+                    )
+                };
+                (ok, fn_idx, ii)
+        }
+    }
+    pub fn resolve_assoc_q(self: &mut Self, base0: u32, aid: u32, qidx: u64) -> u32 {
+        self.solve_goal(Goal::Normalize(base0, TraitRef { name_id: RN_NONE, qidx: qidx }, aid, RN_NONE)).1
+    }
+    pub fn method(self: &mut Self, self_ty0: u32, tr_nm: &str, seg: &str) -> Option<usize> {
+        self.resolve_method(self_ty0, tr_nm, &[], seg, RN_NONE, false)
+    }
+    pub fn resolve_method(
+        self: &mut Self, self_ty0: u32, tr_nm: &str, q_args: &[u32], seg: &str, rhs_ty0: u32, is_qual: Bool
+    ) -> Option<usize> {
+        if(not(is_qual) and { tr_nm.len() == 0 } and { rhs_ty0 == RN_NONE }) {
+            let tk = self.impl_key(self.deref1(self.uf_deref(self_ty0)));
+            if(tk.len() > 0) {
+                if(HashMap::get(&self.fast_inh, &hash_str(hash_str(HASH_INIT, tk), seg))) {
+                    pair =>
+                        let (ii, mi) = *pair;
+                        if(ii != RN_NONE and { self.impls[ii as usize].tgt_key.as_str() == tk }
+                            and { self.impls[ii as usize].methods[mi as usize].name.as_str() == seg }) {
+                            return(Some(self.impls[ii as usize].methods[mi as usize].fn_idx as usize), @resolve_method)
+                        }
+                }
+            }
+        };
+        if(is_qual or { tr_nm.len() == 0 }) {
+            let self_ty = self.resolve(self_ty0);
+            let rhs_ty = if(rhs_ty0 != RN_NONE) { self.resolve(rhs_ty0) } else { RN_NONE };
+            let fn_idx = self.solve_impl_clause(self_ty, tr_nm, q_args, ClauseMode::Method, seg, rhs_ty, is_qual).0;
+            return(if(fn_idx != RN_NONE) { Some(fn_idx as usize) } else { None }, @resolve_method)
+        };
+        let qidx = if(q_args.len() > 0) {
+            let mut qv = Vec::with_capacity(q_args.len());
+            for(0..q_args.len()) { k => qv.push(q_args[k]) };
+            self.intern_qual(tr_nm, &qv)
+        } else { 0u64 };
+        let tr = self.mk_trait_ref(tr_nm, qidx);
+        let mid = self.intern_assoc(seg);
+        let (ok, fn_idx, _) = self.solve_goal(Goal::Method(self_ty0, tr, mid, rhs_ty0));
+        if(ok and { fn_idx != RN_NONE }) { Some(fn_idx as usize) } else { None }
+    }
+}

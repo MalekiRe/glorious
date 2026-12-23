@@ -1,0 +1,14 @@
+// Soundness test s36: Performing an unhandled effect inside a pure function `fn() / {}` (MUST FAIL E0306!)
+effect Secret { [1, 1] leak(x: i64) -> i64 }
+
+fn do_secret() -> i64 / Secret {
+    leak(42)
+}
+
+fn pure_fn() -> i64 / {} {
+    do_secret()
+}
+
+fn main() -> () / Console {
+    println(pure_fn().to_string())
+}

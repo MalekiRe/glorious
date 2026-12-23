@@ -1,0 +1,75 @@
+// Round 4 - r4_06: Slice / Vec / String / Array edge cases
+// Empty ops, sub-slicing via SliceRef::sub & str.slice, iterating over arrays/slices/vecs,
+// nested Vec<Vec<i64>> mutation, struct with fixed [u8; 16] passed by value and by &mut.
+use std::vec::{Vec};
+
+struct Packet {
+    pub hdr: u16,
+    pub payload: [u8; 16],
+}
+
+fn sum_slice(s: &[i64]) -> i64 {
+    let mut acc = 0i64;
+    for(0..s.len()) { i => acc = acc + s[i] };
+    acc
+}
+
+fn sum_packet_by_val(p: Packet) -> i64 {
+    let mut s = p.hdr as i64;
+    for(0..16) { i => s = s + (p.payload[i] as i64) };
+    s
+}
+
+fn mutate_packet(p: &mut Packet) {
+    p.hdr = p.hdr + 10u16;
+    p.payload[0] = 99u8;
+    p.payload[15] = 88u8
+}
+
+fn main() -> () / Console {
+    // 1. Empty Vec / String / Slice operations
+    let ev: Vec<i64> = Vec::new();
+    let es = String::new();
+    let empty_sum = sum_slice(&ev);
+    println(String::from("empty=") + (ev.len() as i64).to_string().as_str()
+        + "," + (if(ev.is_empty()) { "T" } else { "F" })
+        + "," + (es.len() as i64).to_string().as_str()
+        + "," + empty_sum.to_string().as_str());
+
+    // 2. Sub-slicing arrays & Vecs & Strings
+    let arr: [i64; 5] = [10, 20, 30, 40, 50];
+    let sub_a = match(SliceRef::sub(arr.as_slice(), 1usize, 4usize)) {
+        Some(sl) => sum_slice(sl), // 20+30+40 = 90
+        None => -1
+    };
+    let v: Vec<i64> = Vec::from_array([1, 2, 3, 4, 5, 6]);
+    let sub_v = match(SliceRef::sub(Vec::as_slice(&v), 2usize, 5usize)) {
+        Some(sl) => sum_slice(sl), // 3+4+5 = 12
+        None => -1
+    };
+    let s_sub = "abcdef".slice(2usize, 5usize); // "cde"
+    println(String::from("subs=") + sub_a.to_string().as_str() + "," + sub_v.to_string().as_str() + "," + s_sub);
+
+    // 3. Nested Vec<Vec<i64>> mutation
+    let mut grid: Vec<Vec<i64>> = Vec::new();
+    for(0..3) { r =>
+        let mut row: Vec<i64> = Vec::new();
+        for(0..4) { c => row.push(((r as i64) + 1) * 10 + (c as i64)) };
+        grid.push(row)
+    };
+    grid[1][2] = 500;
+    grid[2].push(99);
+    let mut gsum = 0i64;
+    for(0..grid.len()) { r =>
+        for(0..grid[r].len()) { c => gsum = gsum + grid[r][c] }
+    };
+    // row0: 10+11+12+13=46; row1: 20+21+500+23=564; row2: 30+31+32+33+99=225 => total = 835
+    println(String::from("grid=") + gsum.to_string().as_str());
+
+    // 4. Struct with [u8; 16] passed by value and by &mut
+    let mut pkt = Packet { hdr: 5u16, payload: [1u8; 16] };
+    let before = sum_packet_by_val(pkt); // 5 + 16 = 21
+    mutate_packet(&mut pkt);
+    let after = sum_packet_by_val(pkt);  // 15 + 99 + 88 + 14 = 216
+    println(String::from("pkt=") + before.to_string().as_str() + "," + after.to_string().as_str())
+}

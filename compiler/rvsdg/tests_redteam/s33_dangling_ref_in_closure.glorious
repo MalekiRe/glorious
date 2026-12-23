@@ -1,0 +1,11 @@
+// Soundness test s33: Returning a closure that captures a reference `&local` (MUST FAIL E0304!)
+fn make_dangling_clo() -> fn() -> i64 {
+    let local = 42i64;
+    let r = &local;
+    fn() -> i64 { *r }
+}
+
+fn main() -> () / Console {
+    let f = make_dangling_clo();
+    println(f().to_string())
+}

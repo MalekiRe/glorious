@@ -1,0 +1,81 @@
+// Round 7 - r7_04: Method chaining on `&mut Self` returning `&mut Self` (builder pattern),
+// UFCS `<T as Trait>::method(&x)` & `Trait::method(&x)`, associated types in generic bounds,
+// and shadowing method names across 2 different traits implemented by the same struct.
+
+struct Builder {
+    pub a: i64,
+    pub b: i64,
+    pub c: i64,
+}
+
+impl Builder {
+    pub fn new() -> Builder { Builder { a: 0, b: 0, c: 0 } }
+    pub fn set_a<'s>(self: &'s mut Builder, v: i64) -> &'s mut Builder {
+        self.a = v;
+        self
+    }
+    pub fn set_b<'s>(self: &'s mut Builder, v: i64) -> &'s mut Builder {
+        self.b = v;
+        self
+    }
+    pub fn add_c<'s>(self: &'s mut Builder, v: i64) -> &'s mut Builder {
+        self.c = self.c + v;
+        self
+    }
+    pub fn total(self: &Builder) -> i64 {
+        self.a + self.b + self.c
+    }
+}
+
+trait Alpha {
+    fn tag(&Self) -> i64
+}
+
+trait Beta {
+    fn tag(&Self) -> i64
+}
+
+struct Dual {
+    pub v: i64,
+}
+
+impl Alpha for Dual {
+    fn tag(self: &Dual) -> i64 { self.v + 100 }
+}
+
+impl Beta for Dual {
+    fn tag(self: &Dual) -> i64 { self.v + 200 }
+}
+
+trait Producer {
+    type Item;
+    fn produce(&Self) -> Self::Item
+}
+
+struct IntProd { pub base: i64 }
+impl Producer for IntProd {
+    type Item = i64;
+    fn produce(self: &IntProd) -> i64 { self.base * 3 }
+}
+
+fn run_prod<P>(p: &P) -> P::Item where P: Producer {
+    <P as Producer>::produce(p)
+}
+
+fn main() -> () / Console {
+    let mut b = Builder::new();
+    let tot = b.set_a(10).set_b(20).add_c(5).add_c(7).total();
+    // 10 + 20 + 12 = 42
+
+    let d = Dual { v: 7 };
+    let ta = <Dual as Alpha>::tag(&d); // 107
+    let tb = <Dual as Beta>::tag(&d);  // 207
+
+    let ip = IntProd { base: 11 };
+    let pv = run_prod(&ip); // 33
+
+    // Expected: chain=42 ufcs=107,207 assoc=33
+    println(String::from("chain=") + tot.to_string().as_str()
+        + " ufcs=" + ta.to_string().as_str() + "," + tb.to_string().as_str()
+        + " assoc=" + pv.to_string().as_str())
+}

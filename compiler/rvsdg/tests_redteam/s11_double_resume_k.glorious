@@ -1,0 +1,14 @@
+// Soundness test s11: Double resume of linear continuation k in effect handler (MUST FAIL E0302!)
+effect Flip { [0, 1] flip() -> Bool }
+fn main() -> () / Console {
+    let r = handle ({
+        if(flip()) { 10 } else { 20 }
+    }) {
+        x => x,
+        flip(k) =>
+            let a = k(true);
+            let b = k(false);
+            a + b
+    };
+    println(r.to_string())
+}

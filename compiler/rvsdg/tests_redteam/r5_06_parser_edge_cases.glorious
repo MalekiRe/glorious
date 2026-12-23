@@ -1,0 +1,44 @@
+// Round 5 - r5_06: Parser & Lexer edge cases
+// Tests b"..." byte strings, \x41 hex escapes, `tail.0` tuple var named `tail`,
+// qualified turbofish `Vec::<u8>::new()`, `&&i64` double refs, `a<-1` / `a==-1`,
+// `-5.abs()`, single-field shorthand `Pair { x }`, and `1_f64` float suffix!
+use std::vec::{Vec};
+
+struct Single { pub x: i64 }
+
+fn read_dbl_ref(r: &&i64) -> i64 { **r }
+
+fn main() -> () / Console {
+    // 1. b"..." byte string & \x41 hex escape
+    let bs = b"AB";
+    let hx = "\x41\x42";
+    println(String::from("bytes=") + (bs.len() as i64).to_string().as_str() + "," + hx);
+
+    // 2. Local variable named `tail` used with `.0` field access!
+    let tail = (11i64, 22i64);
+    println(String::from("tail_var=") + tail.0.to_string().as_str() + "," + tail.1.to_string().as_str());
+
+    // 3. Qualified turbofish `Vec::<u8>::new()`
+    let mut v = Vec::<u8>::new();
+    v.push(42u8);
+    println(String::from("turbo=") + (v[0] as i64).to_string().as_str());
+
+    // 4. Double reference `&&i64`
+    let n = 77i64;
+    let rn = &n;
+    let rrn: &&i64 = &rn;
+    println(String::from("dbl_ref=") + read_dbl_ref(rrn).to_string().as_str());
+
+    // 5. Tight operator/unary tokens: `a<-1`, `a==-1`, `(-5i64).abs()`
+    let a = -2i64;
+    let b = -1i64;
+    let cmp_tight = (a<-1) and { b==-1 };
+    let abs_v = (-5i64).abs();
+    println(String::from("tight=") + (if(cmp_tight) { "T" } else { "F" }) + "," + abs_v.to_string().as_str());
+
+    // 6. Single-field struct shorthand `Single { x }` and `1_f64` float suffix
+    let x = 99i64;
+    let sg = Single { x };
+    let fl = 1_f64 + 2.5_f64;
+    println(String::from("short=") + sg.x.to_string().as_str() + "," + ((fl * 2.0) as i64).to_string().as_str())
+}

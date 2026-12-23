@@ -1,0 +1,57 @@
+// Round 3 - Const/static & multi-param generics:
+// const structs/arrays/exprs, associated const on struct, static variable,
+// Triple<A, B, C>, nested generic enum Either<Option<Vec<u8>>, Result<i32, String>>.
+use std::vec::{Vec};
+
+struct ConstPt { pub x: i64, pub y: i64 }
+const C_EXPR: i64 = 10 * 4 + 2;
+const C_PT: ConstPt = ConstPt { x: 3, y: 4 };
+const C_ARR: [i64; 3] = [7, 8, 9];
+static S_VAL: i64 = 555;
+
+impl ConstPt {
+    const ORIGIN_X: i64 = 123;
+}
+
+struct Triple<A, B, C> { pub a: A, pub b: B, pub c: C }
+
+enum Either<L, R> {
+    Left(L),
+    Right(R)
+}
+
+fn inspect_either(e: &Either<Option<Vec<u8>>, Result<i32, String>>) -> i64 {
+    match(e) {
+        Either::Left(opt) => match(opt) {
+            Some(v) => (v.len() as i64) * 10 + (v[0] as i64),
+            None => -1
+        },
+        Either::Right(res) => match(res) {
+            Ok(n) => (*n as i64),
+            Err(s) => 0 - (s.len() as i64)
+        }
+    }
+}
+
+fn main() -> () / Console {
+    println(String::from("consts=")
+        + C_EXPR.to_string().as_str() + ","
+        + C_PT.x.to_string().as_str() + "," + C_PT.y.to_string().as_str() + ","
+        + C_ARR[2].to_string().as_str() + ","
+        + ConstPt::ORIGIN_X.to_string().as_str() + ","
+        + S_VAL.to_string().as_str());
+
+    let t = Triple { a: 9u8, b: String::from("tri"), c: [10i32, 20i32] };
+    println(String::from("triple=")
+        + (t.a as i64).to_string().as_str() + ","
+        + t.b.as_str() + ","
+        + (t.c[1] as i64).to_string().as_str());
+
+    let e1: Either<Option<Vec<u8>>, Result<i32, String>> = Either::Left(Some(Vec::from_array([5u8, 6u8, 7u8])));
+    let e2: Either<Option<Vec<u8>>, Result<i32, String>> = Either::Right(Ok(42i32));
+    let e3: Either<Option<Vec<u8>>, Result<i32, String>> = Either::Right(Err(String::from("oops")));
+    println(String::from("either=")
+        + inspect_either(&e1).to_string().as_str() + ","
+        + inspect_either(&e2).to_string().as_str() + ","
+        + inspect_either(&e3).to_string().as_str())
+}

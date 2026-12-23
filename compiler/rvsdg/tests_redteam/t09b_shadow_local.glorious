@@ -1,0 +1,12 @@
+// Isolated test: local closure shadowing effect op name and free function name
+effect Ask { [1, 1] ask(a: i64) -> i64 }
+fn free_helper(x: i64) -> i64 { x + 100 }
+
+fn main() -> () / Console {
+    let ask = fn(x: i64) -> i64 { x + 7 };
+    let r1 = ask(10);
+    println(String::from("local_ask=") + r1.to_string().as_str());
+    let free_helper = fn(x: i64) -> i64 { x + 8 };
+    let r2 = free_helper(20);
+    println(String::from("local_free=") + r2.to_string().as_str())
+}

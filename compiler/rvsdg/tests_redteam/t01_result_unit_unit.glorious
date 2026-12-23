@@ -1,0 +1,48 @@
+// Red-team test: Result<(), ()> vs generic Result<T, E>, and Option<()> methods & traits
+trait Tag {
+    fn tag(&Self) -> i64
+}
+impl Tag for Bool {
+    fn tag(self: &Bool) -> i64 { 100 }
+}
+impl<T> Tag for Option<T> {
+    fn tag(self: &Option<T>) -> i64 { 200 }
+}
+
+fn make_ok<T, E>(v: T) -> Result<T, E> { Ok(v) }
+fn make_err<T, E>(e: E) -> Result<T, E> { Err(e) }
+
+fn check_generic_res<T, E>(r: Result<T, E>) -> i64 {
+    match(r) {
+        Ok(_) => 1,
+        Err(_) => 2
+    }
+}
+
+fn check_concrete_res(r: Result<(), ()>) -> i64 {
+    match(r) {
+        Ok(_) => 10,
+        Err(_) => 20
+    }
+}
+
+fn main() -> () / Console {
+    let r1: Result<(), ()> = Ok(());
+    let r2: Result<(), ()> = Err(());
+    println(String::from("concrete_ok=") + check_concrete_res(r1).to_string().as_str());
+    println(String::from("concrete_err=") + check_concrete_res(r2).to_string().as_str());
+
+    let g1: Result<(), ()> = make_ok(());
+    let g2: Result<(), ()> = make_err(());
+    println(String::from("gen_to_conc_ok=") + check_concrete_res(g1).to_string().as_str());
+    println(String::from("gen_to_conc_err=") + check_concrete_res(g2).to_string().as_str());
+
+    let c1: Result<(), ()> = Ok(());
+    println(String::from("conc_to_gen_ok=") + check_generic_res(c1).to_string().as_str());
+
+    let o1: Option<()> = Some(());
+    let o2: Option<()> = None;
+    println(String::from("opt_unit_is_some=") + (if(o1.is_some()) { "true" } else { "false" }));
+    println(String::from("opt_unit_none_is_some=") + (if(o2.is_some()) { "true" } else { "false" }));
+    println(String::from("opt_unit_tag=") + o1.tag().to_string().as_str())
+}

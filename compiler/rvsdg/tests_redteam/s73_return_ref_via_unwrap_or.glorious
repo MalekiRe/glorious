@@ -1,0 +1,12 @@
+// Soundness s73: returning `&local` smuggled through stdlib `Option::unwrap_or(&local)`
+// MUST FAIL `rvsdg_cc check` with E0304.
+
+fn bad() -> &i64 {
+    let local = 77i64;
+    let opt: Option<&i64> = None;
+    opt.unwrap_or(&local)
+}
+
+fn main() / Console {
+    println((*bad()).to_string());
+}

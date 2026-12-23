@@ -1,0 +1,59 @@
+// Round 5 - r5_05: Reflection torture — `describe` and `type_info` on structs, multi-field enums,
+// unit enums, `char`, `Vec<i64>`, `Option<String>` verifying real field/variant metadata!
+use std::vec::{Vec};
+use std::reflect::{describe, type_info, Described};
+
+pub enum Color {
+    Red,
+    Rgb(u8, u8, u8),
+}
+
+pub struct Profile {
+    pub initial: char,
+    pub scores: Vec<i64>,
+    pub nick: Option<String>,
+    pub color: Color,
+}
+
+fn desc_tag(d: &Described) -> String {
+    match(d) {
+        Described::NoValue => String::from("NoValue"),
+        Described::FlagValue(b) => if(*b) { String::from("Flag(T)") } else { String::from("Flag(F)") },
+        Described::WholeValue(n) => String::from("Whole(") + n.to_string().as_str() + ")",
+        Described::FloatValue(f) => String::from("Float(") + (*f as i64).to_string().as_str() + ")",
+        Described::CharValue(c) => String::from("Char(") + (*c as i64).to_string().as_str() + ")",
+        Described::TextValue(s) => String::from("Text(") + s.as_str() + ")",
+        Described::StructValue(nm, fs) =>
+            let mut s = String::from("Struct(") + nm + ":";
+            for(0..fs.len()) { i =>
+                if(i > 0) { s.push_str(",") };
+                s.push_str(fs[i].0); s.push_str("="); s.push_str(desc_tag(&fs[i].1).as_str())
+            };
+            s.push_str(")"); s,
+        Described::ListValue(xs) =>
+            let mut s = String::from("List[");
+            for(0..xs.len()) { i => if(i > 0) { s.push_str(",") }; s.push_str(desc_tag(&xs[i]).as_str()) };
+            s.push_str("]"); s,
+        Described::OpaqueValue(nm) => String::from("Opaque(") + nm + ")"
+    }
+}
+
+fn main() -> () / Console {
+    let prof = Profile {
+        initial: 'Z',
+        scores: Vec::from_array([10, 20, 30]),
+        nick: Some(String::from("neo")),
+        color: Color::Rgb(1u8, 2u8, 3u8),
+    };
+    let d_prof = describe(&prof);
+    let d_red = describe(&Color::Red);
+    let d_ch = describe(&'A');
+    println(String::from("d_ch=") + desc_tag(&d_ch).as_str());
+    println(String::from("d_red=") + desc_tag(&d_red).as_str());
+    println(String::from("d_prof=") + desc_tag(&d_prof).as_str());
+
+    let ti_p = type_info::<Profile>();
+    let ti_c = type_info::<Color>();
+    println(String::from("ti_p=") + ti_p.name + " vars=" + (ti_p.variants.len() as i64).to_string().as_str());
+    println(String::from("ti_c=") + ti_c.name + " vars=" + (ti_c.variants.len() as i64).to_string().as_str())
+}

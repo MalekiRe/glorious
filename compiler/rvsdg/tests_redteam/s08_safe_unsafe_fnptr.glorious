@@ -1,0 +1,6 @@
+// Soundness test s08: Calling unsafe fn via fn-pointer in safe code (MUST FAIL E0401!)
+unsafe fn dangerous(x: i64) -> i64 { x + 1 }
+fn main() -> () / Console {
+    let f = dangerous;
+    println(f(41).to_string())
+}

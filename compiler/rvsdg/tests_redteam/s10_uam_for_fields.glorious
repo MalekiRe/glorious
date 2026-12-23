@@ -1,0 +1,8 @@
+// Soundness test s10: Use-after-move via for_fields after moving struct (MUST FAIL E0302!)
+struct S { pub a: String }
+fn eat(x: S) -> usize { x.a.len() }
+fn main() -> () / Console {
+    let s = S { a: String::from("hi") };
+    let _ = eat(s);
+    for_fields(&s) { _n, v => println(v.as_str()) }
+}

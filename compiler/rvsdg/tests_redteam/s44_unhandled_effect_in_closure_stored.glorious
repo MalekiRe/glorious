@@ -1,0 +1,19 @@
+// Soundness s44: storing an effectful closure (`fn() -> i64 / {Secret}`)
+// into a pure `fn() -> i64 / {}` struct field and invoking it without a handler.
+// MUST FAIL `rvsdg_cc check` with E0306.
+
+effect Secret {
+    leak() -> i64
+}
+
+struct PureHolder {
+    pub f: fn() -> i64 / {},
+}
+
+fn main() / Console {
+    let bad: fn() -> i64 / {Secret} = fn() -> i64 / {Secret} { leak() };
+    let h = PureHolder { f: bad };
+    let cb = h.f;
+    let v = cb();
+    println(v.to_string());
+}

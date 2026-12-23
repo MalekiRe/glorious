@@ -1,0 +1,29 @@
+// Soundness s49: handling `EffA` inside pure `fn() / {}` while body performs unhandled `EffB`
+// MUST FAIL `rvsdg_cc check` with E0306.
+
+effect EffA {
+    ping_a() -> i64
+}
+
+effect EffB {
+    ping_b() -> i64
+}
+
+fn pure_fn() -> i64 / {} {
+    handle ({
+        let a = ping_a();
+        let b = ping_b();
+        a + b
+    }) {
+        r => r,
+        ping_a(k) => k(10),
+    }
+}
+
+fn main() / Console {
+    let v = handle ({ pure_fn() }) {
+        r => r,
+        ping_b(k) => k(20),
+    };
+    println(v.to_string());
+}

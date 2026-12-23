@@ -1,0 +1,61 @@
+// Round 4 - r4_05: Generics + multi-param traits + associated types + default methods + swapped type params
+trait Convert<T> {
+    fn convert(&Self) -> T
+}
+
+trait Metric {
+    type Unit;
+    fn base(&Self) -> i64
+    fn scaled(&Self) -> i64 {
+        self.base() * 10
+    }
+    fn unit_val(&Self) -> Self::Unit
+}
+
+struct Wrap<T> { pub v: T }
+
+impl Convert<i64> for Wrap<i32> {
+    fn convert(self: &Wrap<i32>) -> i64 { (self.v as i64) + 100 }
+}
+
+impl Convert<String> for Wrap<i64> {
+    fn convert(self: &Wrap<i64>) -> String { self.v.to_string() }
+}
+
+struct Meter { pub n: i64 }
+impl Metric for Meter {
+    type Unit = i64;
+    fn base(self: &Meter) -> i64 { self.n }
+    fn unit_val(self: &Meter) -> i64 { self.n + 1 }
+}
+
+fn swap_pair<A, B>(p: (A, B)) -> (B, A) {
+    (p.1, p.0)
+}
+
+fn double_swap<X, Y>(x: X, y: Y) -> (X, Y) {
+    let s1 = swap_pair((x, y));
+    swap_pair(s1)
+}
+
+fn read_metric<M: Metric>(m: &M) -> i64 {
+    m.scaled() + m.base()
+}
+
+fn main() -> () / Console {
+    // 1. Multi-param generic trait on generic struct
+    let w32 = Wrap { v: 23i32 };
+    let w64 = Wrap { v: 456i64 };
+    let c1: i64 = w32.convert();
+    let c2: String = w64.convert();
+    println(String::from("conv=") + c1.to_string().as_str() + "," + c2.as_str());
+
+    // 2. Trait default method calling another trait method + associated type
+    let mt = Meter { n: 7 };
+    let u = mt.unit_val();
+    println(String::from("metric=") + mt.scaled().to_string().as_str() + "," + read_metric(&mt).to_string().as_str() + "," + u.to_string().as_str());
+
+    // 3. Monomorphized generic fn calling generic fn with swapped type params
+    let ds = double_swap(String::from("hi"), 99i64);
+    println(String::from("swap=") + ds.0.as_str() + "," + ds.1.to_string().as_str())
+}

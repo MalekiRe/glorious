@@ -1,0 +1,18 @@
+// Soundness s46: simultaneous `&mut` + `&` aliasing via method receiver (`s.mutate(&s.x)`)
+// MUST FAIL `rvsdg_cc check` with E0303.
+
+struct Holder {
+    pub x: i64,
+}
+
+impl Holder {
+    pub fn mutate_from(self: &mut Holder, other: &i64) {
+        self.x = *other + 1;
+    }
+}
+
+fn main() / Console {
+    let mut h = Holder { x: 10 };
+    h.mutate_from(&h.x);
+    println(h.x.to_string());
+}

@@ -1,0 +1,15 @@
+// Soundness s40: smuggling `&local` out of scope via double reference `&&i64`.
+// MUST FAIL `rvsdg_cc check` with E0304 (returning reference to local).
+
+fn smuggle() -> &&i64 {
+    let local = 42;
+    let r1: &i64 = &local;
+    let r2: &&i64 = &r1;
+    r2
+}
+
+fn main() / Console {
+    let p = smuggle();
+    let inner: &i64 = *p;
+    println((*inner).to_string());
+}

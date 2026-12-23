@@ -1,0 +1,20 @@
+// Soundness s48: moving a non-copy `String` inside a `loop { ... }` (and conditional branch)
+// MUST FAIL `rvsdg_cc check` with E0302.
+
+fn eat(s: String) -> usize {
+    s.len()
+}
+
+fn main() / Console {
+    let s = String::from("hello");
+    let mut i = 0;
+    let mut tot = 0usize;
+    loop {
+        if(i >= 3) { break(()) };
+        if(i > 0) {
+            tot = tot + eat(s);
+        };
+        i = i + 1;
+    };
+    println(tot.to_string());
+}

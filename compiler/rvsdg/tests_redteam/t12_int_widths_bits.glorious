@@ -1,0 +1,87 @@
+// Red-team test: Integer widths, signedness, shifts, bitwise NOT, as-casts, INT64_MIN, and Vec<T> strides
+use std::vec::{Vec};
+use std::intrinsics::{int_shr, int_div, int_rem, int_wrapping_add};
+
+struct Rec { pub a: u8, pub b: i32, pub c: i64 }
+
+fn dyn_i64(x: i64) -> i64 { x }
+fn dyn_u64(x: u64) -> u64 { x }
+fn dyn_i8(x: i8) -> i8 { x }
+fn dyn_u8(x: u8) -> u8 { x }
+fn dyn_u32(x: u32) -> u32 { x }
+fn dyn_i32(x: i32) -> i32 { x }
+
+fn main() -> () / Console {
+    // 1. Signed vs unsigned right shift (dynamic to defeat constant folding!)
+    let neg8 = dyn_i64(-8);
+    let s_shr = neg8 >> 1;
+    let s_intr_shr = int_shr(neg8, 1);
+    let u_hi = dyn_u64(18446744073709551608u64); // -8 as u64 = 0xfffffffffffffff8
+    let u_shr = u_hi >> 1u64;
+    // Expected: s_shr=-4, s_intr_shr=-4, u_shr=9223372036854775804
+    println(String::from("shr_signed=") + s_shr.to_string().as_str()
+        + " intr=" + s_intr_shr.to_string().as_str()
+        + " unsigned=" + (u_shr as i64).to_string().as_str());
+
+    // 2. Bitwise NOT (~x) on integers
+    let z = dyn_i64(0);
+    let five = dyn_i64(5);
+    // Expected: ~0 = -1, ~5 = -6
+    println(String::from("bitnot=") + (~z).to_string().as_str() + "," + (~five).to_string().as_str());
+
+    // 3. Narrowing / sign-changing `as` casts (dynamic!)
+    let big = dyn_i64(256);
+    let neg1 = dyn_i64(-1);
+    let u255 = dyn_u8(255u8);
+    let c_u8 = (big as u8) as i64;       // Expected: 0
+    let c_neg_u8 = (neg1 as u8) as i64;  // Expected: 255
+    let c_i8 = (u255 as i8) as i64;      // Expected: -1
+    let c_u32 = (neg1 as u32) as i64;    // Expected: 4294967295
+    println(String::from("casts=") + c_u8.to_string().as_str() + "," + c_neg_u8.to_string().as_str() + "," + c_i8.to_string().as_str() + "," + c_u32.to_string().as_str());
+
+    // 4. Signed vs unsigned div/rem/cmp on u64 > INT64_MAX & i64 negative & u16 literal
+    let u_big = dyn_u64(18446744073709551610u64); // 2^64 - 6
+    let u_div = u_big / 2u64; // Expected: 9223372036854775805
+    let u_rem = u_big % 10u64; // 18446744073709551610 % 10 = 0
+    let u_gt = u_big > 1u64; // Expected: true
+    let s_min = dyn_i64(-9223372036854775807 - 1);
+    let s_div = int_div(s_min, 2); // Expected: -4611686018427387904
+    let s_rem = int_rem(dyn_i64(-7), 3); // Expected: -1
+    println(String::from("divrem=") + (u_div as i64).to_string().as_str() + "," + (u_rem as i64).to_string().as_str() + "," + (if(u_gt) { "true" } else { "false" }) + "," + s_div.to_string().as_str() + "," + s_rem.to_string().as_str());
+
+    // 5. Sub-64-bit wrapping arithmetic
+    let w8 = int_wrapping_add(dyn_u8(200u8), dyn_u8(100u8)); // Expected: 44
+    let wi8 = int_wrapping_add(dyn_i8(127i8), dyn_i8(1i8));  // Expected: -128
+    println(String::from("wrap8=") + (w8 as i64).to_string().as_str() + "," + (wi8 as i64).to_string().as_str());
+
+    // 6. Vec<u8>, Vec<i16>, Vec<u32>, Vec<f32>, Vec<Rec> with_capacity + push + index + index_mut
+    let mut v8: Vec<u8> = Vec::with_capacity(4);
+    v8.push(10u8); v8.push(250u8); v8.push(30u8);
+    v8[1] = 200u8;
+
+    let mut v16: Vec<i16> = Vec::with_capacity(4);
+    v16.push(-100i16); v16.push(30000i16); v16.push(-32000i16);
+    v16[0] = -200i16;
+
+    let mut v32: Vec<u32> = Vec::with_capacity(4);
+    v32.push(100000u32); v32.push(4000000000u32);
+    v32[1] = 3000000000u32;
+
+    let mut vf32: Vec<f32> = Vec::with_capacity(4);
+    vf32.push(1.5f32); vf32.push(2.5f32);
+    vf32[0] = 9.5f32;
+
+    let mut vrec: Vec<Rec> = Vec::with_capacity(4);
+    vrec.push(Rec { a: 1u8, b: -10i32, c: 1000 });
+    vrec.push(Rec { a: 2u8, b: -20i32, c: 2000 });
+    vrec[1] = Rec { a: 9u8, b: -99i32, c: 9999 };
+
+    println(String::from("vecs=")
+        + (v8[1] as i64).to_string().as_str() + ","
+        + (v16[0] as i64).to_string().as_str() + ","
+        + (v16[2] as i64).to_string().as_str() + ","
+        + (v32[1] as i64).to_string().as_str() + ","
+        + ((vf32[0] + vf32[1]) as i64).to_string().as_str() + ","
+        + (vrec[0].b as i64).to_string().as_str() + ","
+        + (vrec[1].c).to_string().as_str())
+}

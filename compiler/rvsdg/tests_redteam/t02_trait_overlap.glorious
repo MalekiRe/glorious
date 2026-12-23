@@ -1,0 +1,42 @@
+// Red-team test: Concrete vs generic trait impl overlap
+use std::vec::{Vec};
+
+trait Label {
+    fn label(&Self) -> i64
+}
+
+impl<T> Label for Vec<T> {
+    fn label(self: &Vec<T>) -> i64 { 10 }
+}
+
+impl Label for Vec<u8> {
+    fn label(self: &Vec<u8>) -> i64 { 20 }
+}
+
+struct Wrap<T> { pub x: T }
+
+impl<T> Label for Wrap<T> {
+    fn label(self: &Wrap<T>) -> i64 { 30 }
+}
+
+impl Label for Wrap<i64> {
+    fn label(self: &Wrap<i64>) -> i64 { 40 }
+}
+
+fn call_label<T: Label>(v: &T) -> i64 { v.label() }
+
+fn main() -> () / Console {
+    let vi: Vec<i64> = Vec::from_array([1, 2]);
+    let vb: Vec<u8> = Vec::from_array([1u8, 2u8]);
+    let wi = Wrap { x: 1i64 };
+    let ws = Wrap { x: String::from("hi") };
+
+    println(String::from("vec_i64_direct=") + vi.label().to_string().as_str());
+    println(String::from("vec_u8_direct=") + vb.label().to_string().as_str());
+    println(String::from("vec_i64_gen=") + call_label(&vi).to_string().as_str());
+    println(String::from("vec_u8_gen=") + call_label(&vb).to_string().as_str());
+    println(String::from("wrap_i64_direct=") + wi.label().to_string().as_str());
+    println(String::from("wrap_str_direct=") + ws.label().to_string().as_str());
+    println(String::from("wrap_i64_gen=") + call_label(&wi).to_string().as_str());
+    println(String::from("wrap_str_gen=") + call_label(&ws).to_string().as_str())
+}

@@ -1,0 +1,12 @@
+// Soundness s55: assigning an effectful closure to a pure `let f: fn() -> i64 / {}` local
+// MUST FAIL `rvsdg_cc check` with E0306.
+
+effect Secret {
+    leak() -> i64
+}
+
+fn main() / Console {
+    let f: fn() -> i64 / {} = fn() -> i64 / {Secret} { leak() };
+    let v = f();
+    println(v.to_string());
+}

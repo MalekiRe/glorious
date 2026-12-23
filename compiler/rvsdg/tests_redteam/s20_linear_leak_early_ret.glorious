@@ -1,0 +1,14 @@
+// Soundness test s20: Leaking linear Use<[1,1]> value via Option `else` early return (MUST FAIL E0301!)
+struct Token { pub id: i64 }
+impl Use<[1, 1]> for Token {}
+
+fn consume(t: Token) -> i64 { t.id }
+
+fn leak_via_else(o: Option<i64>) -> i64 {
+    let tok = Token { id: 7 };
+    let v = o else { return(0, @leak_via_else) };
+    v + consume(tok)
+}
+fn main() -> () / Console {
+    println(leak_via_else(None).to_string())
+}

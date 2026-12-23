@@ -1,0 +1,16 @@
+// Soundness s53: partial move of struct field `p.a`, then borrowing moved field `&p.a`
+// MUST FAIL `rvsdg_cc check` with E0302.
+
+struct TwoStrings {
+    pub a: String,
+    pub b: String,
+}
+
+fn eat(s: String) -> usize { s.len() }
+
+fn main() / Console {
+    let p = TwoStrings { a: String::from("one"), b: String::from("two") };
+    let n = eat(p.a);
+    let r = &p.a;
+    println((n + r.len()).to_string());
+}

@@ -1,0 +1,15 @@
+// Minimal reproducer: Passing Arc<T> (or Mutex<T>/RwLock<T>) as a function parameter loses T due to Pass 1b reverse module order!
+// Expected: in_main=42, in_fn=42
+// Actual:   in_main=42, in_fn=<heap pointer address> (and fetch_add corrupts the pointer!)
+use std::sync::{Arc};
+use std::atomic::{AtomicUsize, Ordering};
+
+fn read_arc(a1: Arc<AtomicUsize>) -> i64 {
+    AtomicUsize::load(Arc::as_ref(&a1), Ordering::SeqCst) as i64
+}
+
+fn main() -> () / Console {
+    let a = Arc::new(AtomicUsize::new(42usize));
+    println(String::from("in_main=") + (AtomicUsize::load(Arc::as_ref(&a), Ordering::SeqCst) as i64).to_string().as_str());
+    println(String::from("in_fn=") + read_arc(Arc::clone(&a)).to_string().as_str())
+}

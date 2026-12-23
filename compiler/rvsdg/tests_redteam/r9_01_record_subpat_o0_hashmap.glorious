@@ -1,0 +1,25 @@
+use std::hash::{HashMap};
+
+struct Pt { x: i64, y: i64 }
+
+fn classify(p: Pt) -> i64 {
+    match(p) {
+        Pt { x: 0, y } => 100 + y,
+        Pt { x, y: 0 } => 200 + x,
+        Pt { x, y } => x + y
+    }
+}
+
+fn main() / Console {
+    let sum = classify(Pt { x: 0, y: 7 })
+        + classify(Pt { x: 5, y: 0 })
+        + classify(Pt { x: 3, y: 4 });
+    if(sum != 319) { abort("record subpattern mismatch") };
+    let mut m: HashMap<String, u32> = HashMap::new();
+    HashMap::insert(&mut m, String::from("alpha"), 42u32);
+    HashMap::insert(&mut m, String::from("beta"), 99u32);
+    let a = match(HashMap::get(&m, &String::from("alpha"))) { Some(v) => *v, None => 0u32 };
+    let b = match(HashMap::get(&m, &String::from("beta"))) { Some(v) => *v, None => 0u32 };
+    if(a != 42u32 or { b != 99u32 }) { abort("hashmap mismatch") };
+    println("r9_01 OK")
+}

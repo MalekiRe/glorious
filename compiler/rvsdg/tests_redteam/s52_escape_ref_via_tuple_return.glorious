@@ -1,0 +1,12 @@
+// Soundness s52: returning a local reference hidden inside a 2-level nested tuple `((1i64, &local), 2i64)`
+// MUST FAIL `rvsdg_cc check` with E0304.
+
+fn escape_tuple() -> ((i64, &i64), i64) {
+    let local = 99;
+    ((1i64, &local), 2i64)
+}
+
+fn main() / Console {
+    let t = escape_tuple();
+    println((*(t.0.1)).to_string());
+}

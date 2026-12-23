@@ -1,0 +1,12 @@
+// Soundness s58: returning a local reference hidden inside a fixed-size array `[&local; 1]`
+// MUST FAIL `rvsdg_cc check` with E0304.
+
+fn escape_arr() -> [&i64; 1] {
+    let local = 55;
+    [&local; 1]
+}
+
+fn main() / Console {
+    let a = escape_arr();
+    println((*a[0]).to_string());
+}

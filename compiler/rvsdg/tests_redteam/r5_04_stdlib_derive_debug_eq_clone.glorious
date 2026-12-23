@@ -1,0 +1,82 @@
+// Round 5 - r5_04: Deep torture of auto-derived Debug, Eq, Clone
+// Nested structs, unit structs, multi-field enums, unit enums, generic structs Boxed<T>, tuples, arrays,
+// and deep Clone independence (mutating cloned Vec/String must NOT mutate original!).
+use std::vec::{Vec};
+
+struct Marker {}
+impl Clone for Marker {}
+impl Eq for Marker {}
+impl Debug for Marker {}
+
+enum Kind { Alpha, Beta, Gamma }
+impl Clone for Kind {}
+impl Eq for Kind {}
+impl Debug for Kind {}
+
+struct Payload {
+    pub kind: Kind,
+    pub nums: Vec<i64>,
+    pub name: String,
+    pub tags: [u8; 3],
+    pub mark: Marker,
+}
+impl Clone for Payload {}
+impl Eq for Payload {}
+impl Debug for Payload {}
+
+enum Packet {
+    Empty,
+    Full(Payload, i64),
+}
+impl Clone for Packet {}
+impl Eq for Packet {}
+impl Debug for Packet {}
+
+struct Boxed<T> { pub label: String, pub inner: T }
+impl<T: Clone> Clone for Boxed<T> {}
+impl<T: Eq> Eq for Boxed<T> {}
+impl<T: Debug> Debug for Boxed<T> {}
+
+fn main() -> () / Console {
+    let p1 = Payload {
+        kind: Kind::Beta,
+        nums: Vec::from_array([10, 20, 30]),
+        name: String::from("orig"),
+        tags: [1u8, 2u8, 3u8],
+        mark: Marker {},
+    };
+    let mut p2 = p1.clone();
+    let eq_before = p1 == p2;
+
+    // Mutate cloned Vec & String & array — original p1 MUST stay untouched!
+    p2.nums.push(99);
+    p2.nums[0] = 777;
+    p2.name.push_str("_mod");
+    p2.tags[1] = 88u8;
+    let eq_after = p1 == p2;
+    let orig_intact = p1.nums.len() == 3usize and { p1.nums[0] == 10 }
+        and { p1.name.as_str() == "orig" } and { p1.tags[1] == 2u8 };
+
+    let pk1 = Packet::Full(p1.clone(), 42);
+    let pk2 = pk1.clone();
+    let pk_eq = pk1 == pk2;
+    let pk_ne = pk1 == Packet::Empty;
+
+    let bx1 = Boxed { label: String::from("bx"), inner: (1i64, Kind::Gamma) };
+    let bx2 = bx1.clone();
+    let bx_eq = bx1.label == bx2.label and { bx1.inner.0 == bx2.inner.0 } and { bx1.inner.1 == bx2.inner.1 };
+
+    let dbg_k = format_debug(&Kind::Beta);
+    let dbg_p = format_debug(&pk1);
+    let dbg_ok = dbg_k.contains("Beta") and { dbg_p.contains("Full") } and { dbg_p.contains("orig") };
+
+    // Expected: derive=T,F,T,T,F,T,T
+    println(String::from("derive=")
+        + (if(eq_before) { "T" } else { "F" }) + ","
+        + (if(eq_after) { "T" } else { "F" }) + ","
+        + (if(orig_intact) { "T" } else { "F" }) + ","
+        + (if(pk_eq) { "T" } else { "F" }) + ","
+        + (if(pk_ne) { "T" } else { "F" }) + ","
+        + (if(bx_eq) { "T" } else { "F" }) + ","
+        + (if(dbg_ok) { "T" } else { "F" }))
+}

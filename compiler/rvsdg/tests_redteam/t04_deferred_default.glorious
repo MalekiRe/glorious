@@ -1,0 +1,40 @@
+// Red-team test: Deferred Default::default() in complex positions
+use std::vec::{Vec};
+
+struct Pair { pub a: i64, pub b: String }
+impl Default for Pair {
+    fn default() -> Pair { Pair { a: 77, b: String::from("def") } }
+}
+
+fn take_pair(p: Pair) -> i64 { p.a + (p.b.len() as i64) }
+fn take_tup(t: (Pair, i64)) -> i64 { t.0.a + t.1 }
+
+struct Holder { pub p: Pair, pub v: Vec<i64> }
+
+fn in_match(flag: Bool) -> Pair {
+    match(flag) {
+        true => Default::default(),
+        false => Pair { a: 1, b: String::from("x") }
+    }
+}
+
+fn main() -> () / Console {
+    let p1: Pair = Default::default();
+    println(String::from("let_ann=") + p1.a.to_string().as_str() + ":" + p1.b.as_str());
+
+    println(String::from("call_arg=") + take_pair(Default::default()).to_string().as_str());
+
+    let t: (Pair, i64) = (Default::default(), 5);
+    println(String::from("tuple=") + take_tup(t).to_string().as_str());
+
+    let h = Holder { p: Default::default(), v: Default::default() };
+    println(String::from("struct_lit=") + h.p.a.to_string().as_str() + " vlen=" + (h.v.len() as i64).to_string().as_str());
+
+    let pm = in_match(true);
+    println(String::from("match_arm=") + pm.a.to_string().as_str() + ":" + pm.b.as_str());
+
+    let mut vb: Vec<u8> = Default::default();
+    vb.push(9u8);
+    vb.push(8u8);
+    println(String::from("vec_u8_def=") + (vb.len() as i64).to_string().as_str() + ":" + (vb[1] as i64).to_string().as_str())
+}

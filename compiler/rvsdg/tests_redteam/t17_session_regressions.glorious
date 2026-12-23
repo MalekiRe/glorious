@@ -1,0 +1,265 @@
+use std::vec::{Vec};
+use std::collections::{HashMap};
+use std::host::{run_host, print};
+
+mod aliases {
+    pub type Key = i64;
+}
+
+mod format {
+    pub fn format(s: String) -> i64 { s.len() as i64 }
+}
+
+struct Bag {
+    items: Vec<aliases::Key>,
+}
+
+effect FiveArg {
+    sum5(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64
+}
+
+enum TwoPos {
+    Left(i64, i64),
+    Right(i64, i64),
+}
+
+fn tail_countdown(n: i64, acc: i64) -> i64 {
+    if(n <= 0) {
+        acc
+    } else {
+        let p = (n, acc);
+        tail_countdown(p.0 - 1, p.1 + 1)
+    }
+}
+
+fn check_never_lbl(flag: Bool) -> i64 {
+    let mut out = 0;
+    @done {
+        let v = if(flag) { 42 } else { return((), @done) };
+        out = v
+    };
+    out
+}
+
+fn fallible_str(ok: Bool) -> Result<i64, String> {
+    if(ok) { Ok(99) } else { Err(String::from("boom!")) }
+}
+
+struct RecPair {
+    a: i64,
+    b: i64,
+}
+
+fn apply_two_cbs(
+    v: &mut Vec<i64>,
+    r: &mut RecPair,
+    on_vec: fn(&mut Vec<i64>, &mut RecPair) -> i64,
+    on_rec: fn(&mut RecPair) -> i64
+) -> i64 {
+    on_vec(v, r) + on_rec(r)
+}
+
+struct CmdDone {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn bytes_to_text(bs: Vec<u8>) -> String {
+    let mut s = String::new();
+    for(0..bs.len()) { i => s.push(bs[i] as char) };
+    s
+}
+
+fn chained_is_sum(a: Option<i64>, b: Option<i64>) -> i64 {
+    let s = 100;
+    let r = if(a is Some(s)) { s } else if(b is Some(s)) { s + 10 } else { 0 };
+    r + s
+}
+
+// W3-1: same-named struct vs enum variant pattern matching
+struct Declared { pub dummy: i64 }
+enum SymTarget {
+    Binding(i64),
+    Declared(i64),
+}
+
+// W3-2: non-Option `None` enum variant
+enum EmoteKind {
+    None,
+    Wave,
+    Dance,
+}
+
+// W3-4: multi-segment `super::` module import
+mod outer_mod {
+    pub struct PointLight { pub intensity: i64 }
+    pub mod inner_mod {
+        use super::PointLight;
+        pub fn read_light(l: PointLight) -> i64 { l.intensity }
+    }
+}
+
+fn main() -> i64 {
+    // 1. String + &String
+    let s1 = String::from("ab");
+    let s2 = String::from("cd");
+    let s3 = s1 + &s2;
+    if(s3.as_str() != "abcd") { return(1) };
+
+    // 2. Cross-module type alias in struct field Vec<Alias>
+    let mut bag = Bag { items: Vec::new() };
+    Vec::push(&mut bag.items, 10);
+    Vec::push(&mut bag.items, 20);
+    if(bag.items[0] + bag.items[1] != 30) { return(2) };
+
+    // 3. ar > 4 effect op
+    let e5 = handle({ sum5(1, 2, 3, 4, 5) }) {
+        sum5(a, b, c, d, e) => a + b + c + d + e
+    };
+    if(e5 != 15) { return(3) };
+
+    // 4. &mut Enum auto-ref (Option::as_mut)
+    let mut opt: Option<Vec<i64>> = Some(Vec::new());
+    match(opt.as_mut()) {
+        Some(v) => Vec::push(v, 77),
+        None => ()
+    };
+    let got4 = match(&opt) { Some(v) => v[0], None => 0 };
+    if(got4 != 77) { return(4) };
+
+    // 5. IndexMut + borrowed tuple destructuring
+    let mut pairs: Vec<(i64, i64)> = Vec::new();
+    Vec::push(&mut pairs, (3, 4));
+    pairs[0] = (5, 6);
+    let (pa, pb) = pairs[0];
+    if(pa + pb != 11) { return(5) };
+
+    // 6. Multi-alt PK_OR bindings with differing field positions
+    let p1 = TwoPos::Left(11, 99);
+    let p2 = TwoPos::Right(88, 22);
+    let r1 = match(p1) { TwoPos::Left(x, _) | TwoPos::Right(_, x) => x };
+    let r2 = match(p2) { TwoPos::Left(x, _) | TwoPos::Right(_, x) => x };
+    if(r1 + r2 != 33) { return(6) };
+
+    // 7. for((0..n).rev())
+    let mut rev_acc = 0;
+    for((0..4).rev()) {
+        i => rev_acc = rev_acc * 10 + (i as i64)
+    };
+    if(rev_acc != 3210) { return(7) };
+
+    // 8. HashMap<(usize, i64), i64> (ZST unit Eq under -O2)
+    let mut hm: HashMap<(usize, i64), i64> = HashMap::new();
+    let _ = HashMap::insert(&mut hm, (1usize, 2), 100);
+    let _ = HashMap::insert(&mut hm, (1usize, 3), 200);
+    if(HashMap::get_or(&hm, &(1usize, 2), 0) + HashMap::get_or(&hm, &(1usize, 3), 0) != 300) {
+        return(8)
+    };
+
+    // 9. Vec::sort_by with unannotated TY_FN closure params
+    let mut sv: Vec<i64> = Vec::new();
+    Vec::push(&mut sv, 30);
+    Vec::push(&mut sv, 10);
+    Vec::push(&mut sv, 20);
+    Vec::sort_by(&mut sv, fn(a, b) { *a < *b });
+    if(sv[0] != 10 or { sv[1] != 20 } or { sv[2] != 30 }) { return(9) };
+
+    // 10. str.split("/") and str.split("::") (Vec<&str> + SWAR USHR + usize::MAX)
+    let sp1 = "a/b/c".split("/");
+    let sp2 = "foo::bar::baz".split("::");
+    if(sp1.len() != 3 or { sp1[1] != "b" } or { sp2.len() != 3 } or { sp2[2] != "baz" }) {
+        return(10)
+    };
+
+    // 11. Deep tail recursion (200k frames, must not stack overflow)
+    if(tail_countdown(200000, 0) != 200000) { return(11) };
+
+    // 12. VT_NEVER label-jump provenance
+    if(check_never_lbl(true) != 42 or { check_never_lbl(false) != 0 }) { return(12) };
+
+    // 13. prelude::format not shadowed by sibling mod format::format
+    if(format::format(String::from("hi")) != 2) { return(13) };
+
+    // 14. H1: `else { e => e.len() }` extracts Result's concrete Err type
+    let h1_ok = fallible_str(true) else { e => e.len() as i64 };
+    let h1_err = fallible_str(false) else { e => e.len() as i64 };
+    if(h1_ok != 99 or { h1_err != 5 }) { return(14) };
+
+    // 15. H4: HashMap<&str, i64> lookup hits via Query<K> fallback + iter (*k).len()
+    let mut sm: HashMap<&str, i64> = HashMap::new();
+    let ks1 = String::from("alpha");
+    let ks2 = String::from("alpha");
+    let ks3 = String::from("beta");
+    let c1 = sm.entry(ks1.as_str()).or_insert(0);
+    *c1 = *c1 + 3;
+    let c2 = sm.entry(ks2.as_str()).or_insert(0);
+    *c2 = *c2 + 4;
+    let c3 = sm.entry(ks3.as_str()).or_insert(0);
+    *c3 = *c3 + 2;
+    let mut sm_sum = 0;
+    let mut sm_it = sm.iter();
+    let mut sm_go = true;
+    while({ sm_go }) {
+        match(sm_it.next()) {
+            Some((k, v)) => sm_sum = sm_sum + (*v) * ((*k).len() as i64),
+            None => sm_go = false
+        }
+    };
+    if(sm.len() != 2 or { HashMap::get_or(&sm, &ks2.as_str(), 0) != 7 } or { sm_sum != 43 }) {
+        return(15)
+    };
+
+    // 16. H5: tuple &mut destructuring + 2-TY_FN-param closure hints
+    let mut rp = RecPair { a: 10, b: 20 };
+    let (mut flag_m, rp_ref) = (false, &mut rp);
+    rp_ref.a = rp_ref.a + 5;
+    flag_m = true;
+    let mut hv: Vec<i64> = Vec::new();
+    let h5_res = apply_two_cbs(
+        &mut hv,
+        &mut rp,
+        fn(v, r) { Vec::push(v, r.a); r.a },
+        fn(r) { r.b = r.b + 7; r.b }
+    );
+    if(not(flag_m) or { hv.len() != 1 } or { hv[0] != 15 } or { h5_res != 42 }) { return(16) };
+
+    // 17. W2-1: signed i128 min literal parsing
+    let min_i64_128: i128 = -9223372036854775808i128;
+    if(not(min_i64_128 <= 0i128) or { min_i64_128 >= 0i128 }) { return(17) };
+
+    // 18. W2-2: partial-move inside method receiver (must not double-free)
+    let done = CmdDone {
+        stdout: Vec::from_array([111u8, 107u8]),
+        stderr: Vec::from_array([101u8, 114u8])
+    };
+    if(bytes_to_text(done.stdout).as_str() != "ok") { return(18) };
+
+    // 19. W2-3: chained if(a is Some(s)) ... else if(b is Some(s)) scope isolation
+    if(chained_is_sum(Some(5), None) != 105 or { chained_is_sum(None, Some(7)) != 117 }
+        or { chained_is_sum(None, None) != 100 }) { return(19) };
+
+    // 20. W3-1: same-named struct `Declared` must not hijack enum variant `SymTarget::Declared`
+    let st_t = SymTarget::Declared(77);
+    let _st_d = Declared { dummy: 1 };
+    let st_v = match(st_t) { SymTarget::Binding(x) => x, SymTarget::Declared(x) => x + 3 };
+    if(st_v != 80) { return(20) };
+
+    // 21. W3-2: non-Option `EmoteKind::None` variant without breaking prelude `None`
+    let ek = EmoteKind::None;
+    let ek_n = match(ek) { EmoteKind::None => 11, EmoteKind::Wave => 22, EmoteKind::Dance => 33 };
+    let opt_n: Option<i64> = None;
+    if(ek_n != 11 or { not(opt_n.is_none()) }) { return(21) };
+
+    // 22. W3-3: `for<'a> fn(&'a T) -> Bool` (`Vec::retain`)
+    let mut rv_v: Vec<i64> = Vec::from_array([1, 2, 3, 4, 5, 6]);
+    Vec::retain(&mut rv_v, fn(x) { *x % 2 == 0 });
+    if(rv_v.len() != 3 or { rv_v[0] != 2 } or { rv_v[1] != 4 } or { rv_v[2] != 6 }) { return(22) };
+
+    // 23. W3-4: multi-segment `super::` module import
+    let pl = outer_mod::PointLight { intensity: 42 };
+    if(outer_mod::inner_mod::read_light(pl) != 42) { return(23) };
+
+    run_host({ print("") });
+
+    0
+}

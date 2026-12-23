@@ -1,0 +1,60 @@
+// Round 3 - Closures & captures (with explicit return types on local calls to bypass R1 bug #3 and test closure mechanics directly!)
+use std::vec::{Vec};
+
+#[repr(C)]
+struct Cfg { pub a: u8, pub b: i32, pub c: i64 }
+
+fn apply_twice<T>(x: T, f: fn(T) -> T) -> T {
+    f(f(x))
+}
+
+fn make_adder(k: i64) -> fn(i64) -> i64 {
+    fn(x: i64) -> i64 { x + k }
+}
+
+fn main() -> () / Console {
+    // 1. 3-level nested closures mutating grandparent `mut` local
+    let mut acc = 1i64;
+    let l1 = fn(a: i64) -> i64 {
+        let l2 = fn(b: i64) -> i64 {
+            let l3 = fn(c: i64) -> i64 {
+                acc = acc + a + b + c;
+                acc
+            };
+            let v3: i64 = l3(100);
+            v3
+        };
+        let v2: i64 = l2(10);
+        v2
+    };
+    let r1: i64 = l1(5);
+    println(String::from("nest3_clo=") + r1.to_string().as_str() + "," + acc.to_string().as_str());
+
+    // 2. Closure capturing [u8; 16] fixed array and #[repr(C)] struct
+    let arr: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8];
+    let cfg = Cfg { a: 7u8, b: -3i32, c: 100 };
+    let cap_fn = fn(idx: usize) -> i64 {
+        (arr[idx] as i64) + (cfg.a as i64) + (cfg.b as i64) + cfg.c
+    };
+    let r2: i64 = cap_fn(15usize);
+    println(String::from("cap_arr_c=") + r2.to_string().as_str());
+
+    // 3. Generic higher-order pipeline & closure returning closure
+    let add10 = make_adder(10);
+    let r3: i64 = apply_twice(5i64, add10);
+    println(String::from("hof=") + r3.to_string().as_str());
+
+    // 4. Closures stored in Vec and called in a loop
+    let mut fns: Vec<fn(i64) -> i64> = Vec::new();
+    for(0..4) { i =>
+        let k = (i as i64) * 10;
+        fns.push(fn(x: i64) -> i64 { x + k })
+    };
+    let mut sum = 0i64;
+    for(0..fns.len()) { i =>
+        let f = fns[i];
+        let fv: i64 = f(1);
+        sum = sum + fv
+    };
+    println(String::from("vec_clo=") + sum.to_string().as_str())
+}

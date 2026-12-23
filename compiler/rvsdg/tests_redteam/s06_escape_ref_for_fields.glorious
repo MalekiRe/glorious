@@ -1,0 +1,14 @@
+// Soundness test s06: Escaping &local through `for_fields_mut` (MUST FAIL E0304!)
+struct Box1 { pub x: i64 }
+fn escape_ffm(out: &mut &i64) {
+    let mut b = Box1 { x: 42 };
+    for_fields_mut(&mut b) { _nm, v =>
+        *out = v
+    }
+}
+fn main() -> () / Console {
+    let g = 1i64;
+    let mut r = &g;
+    escape_ffm(&mut r);
+    println((*r).to_string())
+}

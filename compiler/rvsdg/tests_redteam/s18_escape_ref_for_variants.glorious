@@ -1,0 +1,14 @@
+// Soundness test s18: Escaping &local through `for_variants_mut` (MUST FAIL E0304!)
+enum E { One(i64) }
+fn escape_fvm(out: &mut &i64) {
+    let mut e = E::One(42);
+    for_variants_mut(&mut e) { _vn, p =>
+        *out = p
+    }
+}
+fn main() -> () / Console {
+    let g = 1i64;
+    let mut r = &g;
+    escape_fvm(&mut r);
+    println((*r).to_string())
+}

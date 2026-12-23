@@ -1,0 +1,57 @@
+// Multithreaded TLS stress test: spawn_os + join_os + Mutex + RwLock + Atomic + concurrent effect handlers
+use std::vec::{Vec};
+use std::thread::{spawn_os, join_os, OsThread};
+use std::sync::{Arc, Mutex, RwLock};
+use std::atomic::{AtomicUsize, Ordering};
+
+effect Step {
+    [1, 1] step(n: i64) -> i64
+}
+
+fn worker_eff(base: i64, iters: i64) -> i64 {
+    let mut acc = 0i64;
+    handle ({
+        let mut i = 0i64;
+        while({ i < iters }) {
+            acc = acc + step(base + i);
+            i = i + 1
+        };
+        acc
+    }) {
+        r => r,
+        step(x, k) => k(x * 2)
+    }
+}
+
+fn spawn_one(tid: i64, m: Arc<Mutex<i64>>, r: Arc<RwLock<i64>>, a: Arc<AtomicUsize>) -> OsThread<i64> {
+    spawn_os(fn() -> i64 / Console {
+        let local_sum = worker_eff(tid * 100, 50);
+        for(0..50) { _ =>
+            Mutex::with_lock(Arc::as_ref(&m), fn(g: &mut i64) { *g = *g + 1 });
+            RwLock::with_write(Arc::as_ref(&r), fn(g: &mut i64) { *g = *g + 1 });
+            let _ = AtomicUsize::fetch_add(Arc::as_ref(&a), 1usize, Ordering::SeqCst);
+            let _ = RwLock::with_read(Arc::as_ref(&r), fn(g: &i64) -> i64 { *g }); ()
+        };
+        local_sum
+    })
+}
+
+fn main() -> () / Console {
+    let mtx = Arc::new(Mutex::new(0i64));
+    let rwl = Arc::new(RwLock::new(0i64));
+    let atm = Arc::new(AtomicUsize::new(0usize));
+
+    let h0 = spawn_one(0, Arc::clone(&mtx), Arc::clone(&rwl), Arc::clone(&atm));
+    let h1 = spawn_one(1, Arc::clone(&mtx), Arc::clone(&rwl), Arc::clone(&atm));
+    let h2 = spawn_one(2, Arc::clone(&mtx), Arc::clone(&rwl), Arc::clone(&atm));
+    let h3 = spawn_one(3, Arc::clone(&mtx), Arc::clone(&rwl), Arc::clone(&atm));
+
+    let total_eff = join_os(h0) + join_os(h1) + join_os(h2) + join_os(h3);
+    let final_m = Mutex::with_lock(Arc::as_ref(&mtx), fn(g: &mut i64) -> i64 { *g });
+    let final_r = RwLock::with_read(Arc::as_ref(&rwl), fn(g: &i64) -> i64 { *g });
+    let final_a = AtomicUsize::load(Arc::as_ref(&atm), Ordering::SeqCst);
+    println(String::from("mt_eff=") + total_eff.to_string().as_str()
+        + " mtx=" + final_m.to_string().as_str()
+        + " rwl=" + final_r.to_string().as_str()
+        + " atm=" + (final_a as i64).to_string().as_str())
+}

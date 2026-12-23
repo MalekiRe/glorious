@@ -1,0 +1,23 @@
+// Soundness s56: linear `Use<[1, 1]>` value held across an aborting effect operation (`[0, 0]` / never resumed)
+// MUST FAIL `rvsdg_cc check` with E0301 (linear value leaked on abort!).
+
+struct Token { pub id: i64 }
+impl Use<[1, 1]> for Token {}
+
+effect Abort {
+    [0, 1] bail() -> !
+}
+
+fn finish(t: Token) -> i64 { t.id }
+
+fn main() / Console {
+    let v = handle ({
+        let t = Token { id: 7 };
+        if(t.id == 7) { bail() };
+        finish(t)
+    }) {
+        r => r,
+        bail(_k) => 99,
+    };
+    println(v.to_string());
+}

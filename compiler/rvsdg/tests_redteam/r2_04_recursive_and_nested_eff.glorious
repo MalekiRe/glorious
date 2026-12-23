@@ -1,0 +1,91 @@
+// Round 2 - Recursive & mutually-recursive data types, recursive generic functions,
+// and deeply nested effect handlers (3+ nested handlers + same effect forwarding inner -> outer!).
+use std::boxed::{Box};
+
+enum Expr {
+    Lit(i64),
+    Neg(Box<Expr>),
+    Add(Box<Expr>, Box<Expr>),
+}
+
+fn eval(e: &Expr) -> i64 {
+    match(e) {
+        Expr::Lit(n) => *n,
+        Expr::Neg(sub) => 0 - eval(Box::as_ref(sub)),
+        Expr::Add(a, b) => eval(Box::as_ref(a)) + eval(Box::as_ref(b))
+    }
+}
+
+// Mutually recursive enums
+enum EvenNode { EZero, ESucc(Box<OddNode>) }
+enum OddNode { OSucc(Box<EvenNode>) }
+
+fn count_even(n: &EvenNode) -> i64 {
+    match(n) {
+        EvenNode::EZero => 0,
+        EvenNode::ESucc(o) => 1 + count_odd(Box::as_ref(o))
+    }
+}
+fn count_odd(n: &OddNode) -> i64 {
+    match(n) {
+        OddNode::OSucc(e) => 1 + count_even(Box::as_ref(e))
+    }
+}
+
+// Recursive generic function
+fn repeat_apply<T>(n: i64, x: T, f: fn(T) -> T) -> T {
+    if(n <= 0) { x } else { repeat_apply(n - 1, f(x), f) }
+}
+
+// Deeply nested effects + SAME effect handled twice with inner forwarding to outer!
+effect E1 { [1, 1] e1(x: i64) -> i64 }
+effect E2 { [1, 1] e2(x: i64) -> i64 }
+effect E3 { [1, 1] e3(x: i64) -> i64 }
+effect Fwd { [1, 1] fwd(x: i64) -> i64 }
+effect FwdFib { [0, 1] fwdf(x: i64) -> i64 }
+
+fn main() -> () / Console {
+    // 1. Recursive Box<Expr> tree: (10 + -(3 + 4)) = 3
+    let tree = Expr::Add(
+        Box::new(Expr::Lit(10)),
+        Box::new(Expr::Neg(Box::new(Expr::Add(
+            Box::new(Expr::Lit(3)),
+            Box::new(Expr::Lit(4))
+        ))))
+    );
+    println(String::from("expr=") + eval(&tree).to_string().as_str());
+
+    // 2. Mutually recursive enums: ESucc(OSucc(ESucc(OSucc(EZero)))) = 4
+    let mr = EvenNode::ESucc(Box::new(OddNode::OSucc(Box::new(EvenNode::ESucc(Box::new(OddNode::OSucc(Box::new(EvenNode::EZero))))))));
+    println(String::from("mut_rec=") + count_even(&mr).to_string().as_str());
+
+    // 3. Recursive generic fn
+    let rg = repeat_apply(5, 1i64, fn(x: i64) -> i64 { x * 2 });
+    println(String::from("rec_gen=") + rg.to_string().as_str());
+
+    // 4. 3-level nested distinct effect handlers
+    let n3 = handle ({
+        handle ({
+            handle ({
+                e1(1) + e2(2) + e3(3)
+            }) { r => r, e3(x, k) => k(x * 100) }
+        }) { r => r, e2(x, k) => k(x * 10) }
+    }) { r => r, e1(x, k) => k(x + 5) };
+    // Expected: (1+5) + (2*10) + (3*100) = 6 + 20 + 300 = 326
+    println(String::from("nest3=") + n3.to_string().as_str());
+
+    // 5. Same effect handled twice with FIBER inner forwarding to outer
+    let ff = handle ({
+        handle ({
+            fwdf(10)
+        }) {
+            r => r,
+            fwdf(x, k) => 1 + k(fwdf(x * 2))
+        }
+    }) {
+        r => r,
+        fwdf(x, k) => 2 + k(x + 5)
+    };
+    // Expected: inner does fwdf(20) -> outer runs 2 + (20+5) = 27 -> inner resumes k(27) + 1 = 28 (or outer wraps: 1 + (2 + 25) = 28)
+    println(String::from("fwd_fiber=") + ff.to_string().as_str())
+}

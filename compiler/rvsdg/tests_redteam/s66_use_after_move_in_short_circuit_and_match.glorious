@@ -1,0 +1,15 @@
+// Soundness s66: moving non-copy `String` in one `match` arm, then using it unconditionally after `match`
+// MUST FAIL `rvsdg_cc check` with E0302.
+
+fn eat(s: String) -> usize { s.len() }
+
+fn main() / Console {
+    let s = String::from("owned");
+    let flag = true;
+    let a = match(flag) {
+        true => eat(s),
+        false => 0usize,
+    };
+    let b = s.len();
+    println((a + b).to_string());
+}

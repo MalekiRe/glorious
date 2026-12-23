@@ -1,0 +1,9 @@
+// Soundness test s26: `defer` borrowing a value that is moved later in the same scope (MUST FAIL E0303!)
+fn eat(s: String) -> usize { s.len() }
+
+fn main() -> () / Console {
+    let s = String::from("hello");
+    defer { println(s.as_str()) };
+    let _ = eat(s);
+    ()
+}

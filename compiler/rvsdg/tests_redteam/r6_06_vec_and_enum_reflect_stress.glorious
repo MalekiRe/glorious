@@ -1,0 +1,68 @@
+// Round 6 - r6_06: Vec reallocation + insert/remove/pop on non-trivial structs
+// + for_variants_mut on 4-field enum variant with mixed String, i64, u8, Vec<i64>.
+use std::vec::{Vec};
+
+struct Item {
+    pub name: String,
+    pub data: Option<Vec<i64>>,
+}
+
+enum Quad {
+    Empty,
+    Full(String, i64, u8, Vec<i64>),
+}
+
+fn main() -> () / Console {
+    let mut v: Vec<Item> = Vec::new();
+    for(0..32) { i =>
+        let mut inner = Vec::new();
+        inner.push(i as i64);
+        inner.push((i as i64) * 2);
+        v.push(Item {
+            name: String::from("item_") + (i as i64).to_string().as_str(),
+            data: Some(inner),
+        });
+    };
+    let rem = v.remove(5);
+    let popped = v.pop();
+    let rem_ok = match(rem) {
+        Some(it) => it.name.as_str() == "item_5",
+        None => false,
+    };
+    let pop_ok = match(popped) {
+        Some(it) => it.name.as_str() == "item_31",
+        None => false,
+    };
+    let mut sum = 0i64;
+    for(0..v.len()) { i =>
+        match(&v[i].data) {
+            Some(xs) => sum = sum + xs[0] + xs[1],
+            None => ()
+        }
+    };
+
+    let mut q = Quad::Full(String::from("init"), 10, 5u8, Vec::from_array([1, 2, 3]));
+    for_variants_mut(&mut q) { vn, p =>
+        if(vn == "Full") {
+            p.0.push_str("_mut");
+            p.1 = p.1 + 90;
+            p.2 = p.2 + 10u8;
+            p.3.push(4);
+        }
+    };
+    let q_desc = match(&q) {
+        Quad::Full(s, n, b, xs) =>
+            String::from(s.as_str()) + ":" + n.to_string().as_str()
+            + ":" + (*b as i64).to_string().as_str()
+            + ":" + (xs.len() as i64).to_string().as_str(),
+        Quad::Empty => String::from("empty"),
+    };
+
+    // sum of 3*i for i=0..30 minus i=5: 3*(30*31/2 - 5) = 3*(465 - 5) = 1380
+    // Expected: vec=30,T,T,1380 quad=init_mut:100:15:4
+    println(String::from("vec=") + (v.len() as i64).to_string().as_str()
+        + "," + (if(rem_ok) { "T" } else { "F" })
+        + "," + (if(pop_ok) { "T" } else { "F" })
+        + "," + sum.to_string().as_str()
+        + " quad=" + q_desc.as_str())
+}

@@ -1,0 +1,10 @@
+// Soundness s68: closure borrows `&x`, then `x` is mutated (`x = 99`) before calling the closure
+// MUST FAIL `rvsdg_cc check` with E0303.
+
+fn main() / Console {
+    let mut x = 10i64;
+    let r = &x;
+    let f = fn() -> i64 { *r + 1 };
+    x = 99;
+    println(f().to_string());
+}

@@ -1,0 +1,29 @@
+// Round 2 - Constant folding & float/shift edge cases + `is` pattern binding
+fn dyn_i64(x: i64) -> i64 { x }
+
+fn main() -> () / Console {
+    // 1. Shifts at boundary 63 (const vs dynamic)
+    let c_shl63 = 1i64 << 63;
+    let d_shl63 = dyn_i64(1) << dyn_i64(63);
+    let c_shr63 = (-1i64) >> 63;
+    let d_shr63 = dyn_i64(-1) >> dyn_i64(63);
+    println(String::from("sh63=") + c_shl63.to_string().as_str() + "," + d_shl63.to_string().as_str()
+        + " shr63=" + c_shr63.to_string().as_str() + "," + d_shr63.to_string().as_str());
+
+    // 2. +Inf / -Inf / NaN comparisons
+    let inf = 1.0 / 0.0;
+    let ninf = -1.0 / 0.0;
+    let inf_gt = inf > 1000000.0;     // true
+    let ninf_lt = ninf < -1000000.0;  // true
+    let inf_eq = inf == inf;          // true
+    println(String::from("inf=") + (if(inf_gt) { "T" } else { "F" })
+        + (if(ninf_lt) { "T" } else { "F" })
+        + (if(inf_eq) { "T" } else { "F" }));
+
+    // 3. `is` pattern binding
+    let o1: Option<i64> = Some(42);
+    let o2: Option<i64> = None;
+    let r1 = if(o1 is Some(v)) { v } else { -1 };
+    let r2 = if(o2 is Some(v)) { v } else { -1 };
+    println(String::from("is_pat=") + r1.to_string().as_str() + "," + r2.to_string().as_str())
+}

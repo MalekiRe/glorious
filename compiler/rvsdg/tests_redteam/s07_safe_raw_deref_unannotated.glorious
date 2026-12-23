@@ -1,0 +1,6 @@
+// Soundness test s07: Dereferencing raw pointer in safe code without type annotation (MUST FAIL E0401!)
+fn main() -> () / Console {
+    let p = 0i64 as *const i64;
+    let v = *p;
+    println(v.to_string())
+}

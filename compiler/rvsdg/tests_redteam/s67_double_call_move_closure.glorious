@@ -1,0 +1,12 @@
+// Soundness s67: closure that consumes a captured non-copy `String`, invoked twice (`f(); f();`)
+// MUST FAIL `rvsdg_cc check` with E0302.
+
+fn eat(s: String) -> usize { s.len() }
+
+fn main() / Console {
+    let s = String::from("once");
+    let f = fn() -> usize { eat(s) };
+    let a = f();
+    let b = f();
+    println((a + b).to_string());
+}

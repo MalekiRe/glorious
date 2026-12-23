@@ -1,0 +1,9 @@
+// Soundness s74: mutating an element of an immutable `let v = Vec::...` via `v[0] = 99`
+// MUST FAIL `rvsdg_cc check` with E0303.
+use std::vec::{Vec};
+
+fn main() / Console {
+    let v = Vec::from_array([1i64, 2i64, 3i64]);
+    v[0] = 99;
+    println(v[0].to_string());
+}

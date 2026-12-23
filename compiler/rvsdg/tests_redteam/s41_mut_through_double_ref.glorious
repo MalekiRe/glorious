@@ -1,0 +1,14 @@
+// Soundness s41: mutating through `&(&mut i64)` (immutable outer reference
+// wrapping a mutable inner reference — aliasing hazard if allowed).
+// MUST FAIL `rvsdg_cc check` with E0303.
+
+fn bad_write(r: &(&mut i64)) {
+    **r = 99;
+}
+
+fn main() / Console {
+    let mut x = 1;
+    let mr: &mut i64 = &mut x;
+    bad_write(&mr);
+    println(x.to_string());
+}

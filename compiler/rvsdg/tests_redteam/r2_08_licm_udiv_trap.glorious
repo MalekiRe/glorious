@@ -1,0 +1,19 @@
+// Round 2 - Isolated ir_opt LICM bug: OP_UDIV / OP_UREM is NOT excluded from `pure` in ir_opt.glorious:498!
+// Exported so LLVM cannot inline & DCE away the hoisted division before the loop!
+// Expected: licm_trap=7 (must NOT hoist `num / d` out of loop and SIGFPE!)
+#[export_name("licm_udiv_trap")]
+pub fn licm_udiv_trap(num: u64, d: u64, n: i64) -> u64 {
+    let mut i = 0i64;
+    let mut acc = 7u64;
+    loop {
+        if(i >= n) { break(()) };
+        let q = num / d;
+        acc = acc + q;
+        i = i + 1
+    };
+    acc
+}
+
+fn main() -> () / Console {
+    println(String::from("licm_trap=") + (licm_udiv_trap(100u64, 0u64, 0) as i64).to_string().as_str())
+}

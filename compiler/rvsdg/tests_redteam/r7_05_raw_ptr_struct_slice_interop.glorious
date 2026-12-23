@@ -1,0 +1,61 @@
+// Round 7 - r7_05: Raw pointer struct read AND write (`(*p).x = 99`),
+// pointer arithmetic (`ptr_elem`) over heap-allocated `[Cell2; 4]`,
+// and `std::mem::swap` / `read_out` / `overwrite` on heap structs & enums!
+use std::intrinsics::{mem_alloc, mem_free, ptr_elem, ptr_mut_at, ptr_mut_ref, ptr_ref};
+use std::mem::{size_of, align_of, swap};
+
+struct Cell2 {
+    pub x: i64,
+    pub y: i64,
+}
+
+enum State {
+    Off,
+    On(i64, String),
+}
+
+fn main() -> () / Console {
+    // 1. Heap-allocate 4 Cell2 structs, write via `(*p).field = ...`, read via `(*p).field`
+    let sz = size_of<Cell2>();
+    let al = align_of<Cell2>();
+    let raw = unsafe { mem_alloc(sz * 4usize, al) };
+    let base: *mut Cell2 = unsafe { ptr_mut_at(raw) };
+
+    for(0..4) { i =>
+        let p: *mut Cell2 = ptr_elem(base, i);
+        unsafe {
+            (*p).x = ((i as i64) + 1) * 10;
+            (*p).y = ((i as i64) + 1) * 100;
+        };
+    };
+
+    let mut sum_xy = 0i64;
+    for(0..4) { i =>
+        let p: *mut Cell2 = ptr_elem(base, i);
+        sum_xy = sum_xy + unsafe { (*p).x + (*p).y };
+    };
+    // sum_{i=1..4} (10*i + 100*i) = 110 * 10 = 1100
+
+    // 2. read_out & overwrite on slot 2
+    let p2: *mut Cell2 = ptr_elem(base, 2usize);
+    let old2: Cell2 = unsafe { read_out(ptr_ref(p2)) };
+    unsafe { overwrite(ptr_mut_ref(p2), Cell2 { x: 7, y: 8 }) };
+    let new2_sum = unsafe { (*p2).x + (*p2).y };
+    unsafe { mem_free(raw) };
+
+    // 3. std::mem::swap on structs and enums with heap String payloads
+    let mut s1 = State::On(11, String::from("one"));
+    let mut s2 = State::On(22, String::from("two"));
+    swap(&mut s1, &mut s2);
+    let sw_ok = match(&s1) {
+        State::On(n, t) => *n == 22 and { t.as_str() == "two" },
+        State::Off => false,
+    };
+
+    // Expected: raw=1100,330,15 swap=T
+    println(String::from("raw=")
+        + sum_xy.to_string().as_str() + ","
+        + (old2.x + old2.y).to_string().as_str() + ","
+        + new2_sum.to_string().as_str()
+        + " swap=" + (if(sw_ok) { "T" } else { "F" }))
+}

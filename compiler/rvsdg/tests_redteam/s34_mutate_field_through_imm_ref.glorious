@@ -1,0 +1,12 @@
+// Soundness test s34: Mutating a struct field through an immutable `&Struct` (MUST FAIL E0303!)
+struct Counter { pub x: i64 }
+
+fn mutate_field(s: &Counter) {
+    s.x = 999
+}
+
+fn main() -> () / Console {
+    let c = Counter { x: 1 };
+    mutate_field(&c);
+    println(c.x.to_string())
+}

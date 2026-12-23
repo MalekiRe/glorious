@@ -1,0 +1,77 @@
+// Round 5 - r5_01: Perceus / FBIP MEM_REUSE zero-init & call-aliasing stress
+// 1) Allocate 24-byte struct with non-zero sentinels (0x12345678), drop/free it, immediately allocate
+//    same-size zeroed memory via mem_alloc(24, 8) and verify ALL 3 words are 0!
+// 2) Free ptr -> call helper that allocates same size -> allocate again: must NOT alias helper's allocation!
+use std::intrinsics::{mem_alloc, mem_free, ptr_read, ptr_write};
+
+struct Sentinel { pub a: i64, pub b: i64, pub c: i64 }
+impl Use<[0, 1]> for Sentinel {}
+
+fn helper_alloc_and_write(val: i64) -> usize {
+    unsafe {
+        let p = mem_alloc(24usize, 8usize);
+        ptr_write(p, 64, val);
+        ptr_write(p + 8usize, 64, val + 1);
+        ptr_write(p + 16usize, 64, val + 2);
+        p
+    }
+}
+
+fn test_zero_after_free() -> i64 {
+    let mut bad = 0i64;
+    unsafe {
+        let p1 = mem_alloc(24usize, 8usize);
+        ptr_write(p1, 64, 0x12345678i64);
+        ptr_write(p1 + 8usize, 64, 0x77777777i64);
+        ptr_write(p1 + 16usize, 64, 0x55555555i64);
+        mem_free(p1);
+        let p2 = mem_alloc(24usize, 8usize);
+        let w0 = ptr_read<i64>(p2, 64);
+        let w1 = ptr_read<i64>(p2 + 8usize, 64);
+        let w2 = ptr_read<i64>(p2 + 16usize, 64);
+        if(w0 != 0 or { w1 != 0 } or { w2 != 0 }) { bad = 1 };
+        mem_free(p2)
+    };
+    bad
+}
+
+fn test_no_alias_across_call() -> i64 {
+    let mut ok = 0i64;
+    unsafe {
+        let p1 = mem_alloc(24usize, 8usize);
+        ptr_write(p1, 64, 111i64);
+        mem_free(p1);
+        let ph = helper_alloc_and_write(9999i64);
+        let p2 = mem_alloc(24usize, 8usize);
+        ptr_write(p2, 64, 222i64);
+        // Verify helper's allocation ph was NOT overwritten by p2!
+        let h0 = ptr_read<i64>(ph, 64);
+        let p2_0 = ptr_read<i64>(p2, 64);
+        if(h0 == 9999 and { p2_0 == 222 } and { ph != p2 }) { ok = 1 };
+        mem_free(p2);
+        mem_free(ph)
+    };
+    ok
+}
+
+fn test_linear_drop_then_zero() -> i64 {
+    {
+        let _s = Sentinel { a: 0x12345678, b: 0x23456789, c: 0x3456789a };
+        ()
+    };
+    let mut sum = 0i64;
+    unsafe {
+        let p = mem_alloc(24usize, 8usize);
+        sum = ptr_read<i64>(p, 64) + ptr_read<i64>(p + 8usize, 64) + ptr_read<i64>(p + 16usize, 64);
+        mem_free(p)
+    };
+    sum
+}
+
+fn main() -> () / Console {
+    let z = test_zero_after_free();
+    let a = test_no_alias_across_call();
+    let d = test_linear_drop_then_zero();
+    // Expected: reuse=0,1,0
+    println(String::from("reuse=") + z.to_string().as_str() + "," + a.to_string().as_str() + "," + d.to_string().as_str())
+}

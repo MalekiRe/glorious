@@ -1,0 +1,18 @@
+// Soundness s45: escaping `&local` through a 2-level nested aggregate `Option<RefBox>`
+// MUST FAIL `rvsdg_cc check` with E0304.
+
+struct RefBox {
+    pub r: &i64,
+}
+
+fn escape_nested() -> Option<RefBox> {
+    let local = 42;
+    Some(RefBox { r: &local })
+}
+
+fn main() / Console {
+    match(escape_nested()) {
+        Some(b) => println((*b.r).to_string()),
+        None => println("none"),
+    }
+}

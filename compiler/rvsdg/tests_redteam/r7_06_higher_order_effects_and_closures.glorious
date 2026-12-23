@@ -1,0 +1,60 @@
+// Round 7 - r7_06: Higher-order effects & nested closures
+// Passing an effectful closure into a generic HOF `apply` called inside `handle`,
+// nested closures capturing outer closure params + `mut` locals,
+// and closure returning an enum/struct across a `handle` boundary.
+
+effect Scale {
+    [1, 1] factor() -> i64
+}
+
+enum Out {
+    Val(i64),
+    Pair(i64, i64),
+}
+
+fn apply_eff<A, B, F, e: EffectRow>(x: A, f: F) -> B / e
+where F: Fn<(A,), Output = B, Effects = e>, F: Use<[1, 1]> {
+    f(x)
+}
+
+fn main() -> () / Console {
+    // 1. Effectful closure passed to generic HOF inside `handle`
+    let mut hits = 0i64;
+    let res1 = handle ({
+        let offset = 5i64;
+        apply_eff(10i64, fn(x: i64) -> Out / {Scale} {
+            let k = factor();
+            hits = hits + 1;
+            Out::Pair(x * k, offset + k)
+        })
+    }) {
+        r => r,
+        factor(k) => k(3)
+    };
+    let r1_sum = match(res1) {
+        Out::Pair(a, b) => a + b,
+        Out::Val(v) => v,
+    };
+    // 10*3 + (5+3) = 38, hits = 1
+
+    // 2. Nested closures capturing outer closure param + outer `mut` local
+    let mut acc = 10i64;
+    let outer = fn(a: i64) -> i64 {
+        let inner = fn(b: i64) -> i64 {
+            acc = acc + a + b;
+            acc
+        };
+        inner(4) + inner(6)
+    };
+    let r2 = outer(5);
+    // first inner(4): acc = 10 + 5 + 4 = 19
+    // second inner(6): acc = 19 + 5 + 6 = 30
+    // r2 = 19 + 30 = 49, acc = 30
+
+    // Expected: hof_eff=38,1 nest=49,30
+    println(String::from("hof_eff=")
+        + r1_sum.to_string().as_str() + ","
+        + hits.to_string().as_str()
+        + " nest=" + r2.to_string().as_str() + ","
+        + acc.to_string().as_str())
+}

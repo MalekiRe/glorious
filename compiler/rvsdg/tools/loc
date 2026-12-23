@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Canonical Glorious LOC counter.
+
+Auto-formats input `.glorious` files internally via `glorious-fmt` (on a temp
+copy so files on disk are not mutated unless `--write` is passed) and reports
+code-only LOC (excluding comments and blank lines) as the primary metric, with
+an unemphasized secondary summary including comments / raw formatted lines.
+"""
+import argparse
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+DEFAULT_FMT = "/home/malek/Projects/grandiose-lower/build/bootstrap/glorious-fmt"
+DEFAULT_DIR = "/home/malek/Projects/rvsdg-glorious"
+
+
+def strip_comments(src: str) -> str:
+    """Strip // line comments and nested /* */ block comments while respecting strings/chars."""
+    out = []
+    i = 0
+    n = len(src)
+    in_str = False
+    in_char = False
+    block_depth = 0
+    in_line = False
+
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+
+        if in_line:
+            if c == "\n":
+                in_line = False
+                out.append("\n")
+            i += 1
+            continue
+
+        if block_depth > 0:
+            if c == "/" and nxt == "*":
+                block_depth += 1
+                i += 2
+            elif c == "*" and nxt == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                if c == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(src[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+            continue
+
+        if in_char:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(src[i + 1])
+                i += 2
+                continue
+            if c == "'":
+                in_char = False
+            i += 1
+            continue
+
+        if c == "/" and nxt == "/":
+            in_line = True
+            i += 2
+            continue
+        if c == "/" and nxt == "*":
+            block_depth = 1
+            i += 2
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        # Distinguish char literals ('a', '\n') from lifetimes ('a)
+        if c == "'" and i + 1 < n:
+            if nxt == "\\" and i + 3 < n:
+                in_char = True
+                out.append(c)
+                i += 1
+                continue
+            if i + 2 < n and src[i + 2] == "'":
+                out.append(src[i : i + 3])
+                i += 3
+                continue
+
+        out.append(c)
+        i += 1
+
+    return "".join(out)
+
+
+def collect_files(paths):
+    if not paths:
+        return sorted(glob.glob(os.path.join(DEFAULT_DIR, "*.glorious")))
+    files = []
+    for p in paths:
+        if os.path.isdir(p):
+            for root, _, fns in os.walk(p):
+                for fn in sorted(fns):
+                    if fn.endswith(".glorious"):
+                        files.append(os.path.join(root, fn))
+        else:
+            files.append(p)
+    return sorted(files)
+
+
+def format_copies(files, fmt_bin, write_in_place=False):
+    tmp = tempfile.mkdtemp(prefix="glorious_loc_")
+    try:
+        mapping = []
+        for idx, path in enumerate(files):
+            dst = os.path.join(tmp, f"{idx:04d}_{os.path.basename(path)}")
+            shutil.copyfile(path, dst)
+            mapping.append((path, dst))
+        if mapping and os.path.exists(fmt_bin):
+            cmd = [fmt_bin] + [dst for _, dst in mapping]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                print(f"warning: glorious-fmt failed ({res.returncode}): {res.stderr.strip()}", file=sys.stderr)
+        results = []
+        for path, dst in mapping:
+            orig = open(path, "r", encoding="utf-8", errors="replace").read()
+            fmtd = open(dst, "r", encoding="utf-8", errors="replace").read()
+            dirty = orig != fmtd
+            if write_in_place and dirty:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(fmtd)
+                dirty = False
+            results.append((path, fmtd, dirty))
+        return results
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def analyze(src: str):
+    raw_lines = src.splitlines()
+    raw_cnt = len(raw_lines)
+    nonblank_with_comments = sum(1 for l in raw_lines if l.strip())
+
+    stripped = strip_comments(src)
+    code_lines = [l for l in stripped.splitlines() if l.strip()]
+    code_cnt = len(code_lines)
+    code_bytes = sum(len(l.encode("utf-8")) + 1 for l in code_lines)
+    raw_bytes = len(src.encode("utf-8"))
+
+    enums = len(re.findall(r"(?m)^\s*(?:pub\s+)?enum\s+", stripped))
+    traits = len(re.findall(r"(?m)^\s*(?:pub\s+)?trait\s+", stripped))
+    effects = len(re.findall(r"(?m)^\s*(?:pub\s+)?effect\s+", stripped))
+    return {
+        "code": code_cnt,
+        "code_bytes": code_bytes,
+        "with_comments": nonblank_with_comments,
+        "raw": raw_cnt,
+        "raw_bytes": raw_bytes,
+        "comment_lines": nonblank_with_comments - code_cnt,
+        "blank_lines": raw_cnt - nonblank_with_comments,
+        "enums": enums,
+        "traits": traits,
+        "effects": effects,
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Canonical glorious-fmt LOC counter (code-only by default).")
+    ap.add_argument("paths", nargs="*", help="Files or directories (default: rvsdg-glorious/*.glorious)")
+    ap.add_argument("--fmt", default=DEFAULT_FMT, help="Path to glorious-fmt binary")
+    ap.add_argument("--write", action="store_true", help="Also write glorious-fmt formatting back to disk")
+    ap.add_argument("--no-color", action="store_true", help="Disable ANSI dim styling on secondary section")
+    args = ap.parse_args()
+
+    files = collect_files(args.paths)
+    if not files:
+        print("No .glorious files found.", file=sys.stderr)
+        sys.exit(1)
+
+    use_dim = sys.stdout.isatty() and not args.no_color
+    DIM = "\033[2m" if use_dim else ""
+    BOLD = "\033[1m" if use_dim else ""
+    RST = "\033[0m" if use_dim else ""
+
+    formatted = format_copies(files, args.fmt, write_in_place=args.write)
+    rows = []
+    tot = {k: 0 for k in ("code", "code_bytes", "with_comments", "raw", "raw_bytes", "comment_lines", "blank_lines", "enums", "traits", "effects")}
+    dirty_cnt = 0
+
+    for path, fmtd, dirty in formatted:
+        st = analyze(fmtd)
+        if dirty:
+            dirty_cnt += 1
+        label = os.path.basename(path) if len(files) <= 20 else path
+        if dirty:
+            label += " *"
+        rows.append((label, st))
+        for k in tot:
+            tot[k] += st[k]
+
+    name_w = max(len(r[0]) for r in rows)
+    name_w = max(name_w, 5)
+
+    print(f"{BOLD}Canonical LOC (auto-formatted via glorious-fmt, comments & blanks excluded):{RST}")
+    print(f"  {'File':<{name_w}}  {'Code LOC':>8}  {'Bytes':>9}  {'B/L':>5}  {'enum':>4}  {'trait':>5}  {'eff':>3}")
+    print(f"  {'-' * name_w}  {'-' * 8}  {'-' * 9}  {'-' * 5}  {'-' * 4}  {'-' * 5}  {'-' * 3}")
+    for label, st in rows:
+        bpl = (st["code_bytes"] / st["code"]) if st["code"] else 0.0
+        print(f"  {label:<{name_w}}  {st['code']:8,d}  {st['code_bytes']:9,d}  {bpl:5.1f}  {st['enums']:4d}  {st['traits']:5d}  {st['effects']:3d}")
+    print(f"  {'-' * name_w}  {'-' * 8}  {'-' * 9}  {'-' * 5}  {'-' * 4}  {'-' * 5}  {'-' * 3}")
+    tot_bpl = (tot["code_bytes"] / tot["code"]) if tot["code"] else 0.0
+    print(f"  {BOLD}{'TOTAL':<{name_w}}  {tot['code']:8,d}  {tot['code_bytes']:9,d}  {tot_bpl:5.1f}  {tot['enums']:4d}  {tot['traits']:5d}  {tot['effects']:3d}{RST}")
+
+    if dirty_cnt:
+        print(f"  (* {dirty_cnt} file(s) differed from glorious-fmt on disk; counts above reflect auto-formatted output)")
+
+    print()
+    print(f"{DIM}  with comments (non-blank): {tot['with_comments']:,d} LOC  (+{tot['comment_lines']:,d} comment lines){RST}")
+    print(f"{DIM}  raw formatted (wc -l):     {tot['raw']:,d} lines  (+{tot['blank_lines']:,d} blank lines, {tot['raw_bytes']:,d} B){RST}")
+
+
+if __name__ == "__main__":
+    main()

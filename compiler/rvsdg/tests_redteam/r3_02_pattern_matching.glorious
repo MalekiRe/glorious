@@ -1,0 +1,92 @@
+// Round 3 - Pattern matching stress: nested OR patterns, @ bindings, match guards mutating locals & falling through,
+// negative integer literal patterns, range patterns, string literal match, struct `..` rest, tuple/array `..` rest.
+struct Rec { pub x: i64, pub y: i64, pub z: i64 }
+
+fn classify_opt(o: Option<i64>) -> i64 {
+    match(o) {
+        Some(1 | 2) | None => 10,
+        Some(3 | 4) => 20,
+        Some(v) => v
+    }
+}
+
+fn test_at_bind(o: Option<i64>) -> i64 {
+    match(o) {
+        whole @ Some(v) =>
+            let bonus = if(whole.is_some()) { 100 } else { 0 };
+            v + bonus,
+        None => -1
+    }
+}
+
+fn test_range_pat(n: i64) -> i64 {
+    match(n) {
+        -10..=-1 => 1,
+        0 => 2,
+        1..=5 => 3,
+        _ => 4
+    }
+}
+
+fn main() -> () / Console {
+    // 1. Nested OR patterns: Some(1|2)|None
+    println(String::from("or_pat=")
+        + classify_opt(Some(1)).to_string().as_str() + ","
+        + classify_opt(Some(2)).to_string().as_str() + ","
+        + classify_opt(None).to_string().as_str() + ","
+        + classify_opt(Some(4)).to_string().as_str() + ","
+        + classify_opt(Some(99)).to_string().as_str());
+
+    // 2. @ bindings on Some vs None!
+    println(String::from("at_bind=")
+        + test_at_bind(Some(7)).to_string().as_str() + ","
+        + test_at_bind(None).to_string().as_str());
+
+    // 3. Match guards reading & mutating locals and falling through
+    let mut gcount = 0i64;
+    let mut gres = 0i64;
+    for(0..3) { k =>
+        let v = match(k as i64) {
+            x if { gcount = gcount + 1; x == 2 } => 200,
+            x if { gcount = gcount + 10; x == 1 } => 100,
+            _ => 1
+        };
+        gres = gres + v
+    };
+    // k=0: g1 (+1, F), g2 (+10, F), _ => 1
+    // k=1: g1 (+1, F), g2 (+10, T) => 100
+    // k=2: g1 (+1, T) => 200
+    // Expected: gcount = 23, gres = 301
+    println(String::from("guards=") + gcount.to_string().as_str() + "," + gres.to_string().as_str());
+
+    // 4. Negative integer literal patterns & range patterns
+    let neg_m = match(-100i64) {
+        -1 => 1,
+        -100 => 2,
+        _ => 3
+    };
+    println(String::from("neg_rng=") + neg_m.to_string().as_str()
+        + ":" + test_range_pat(-5).to_string().as_str()
+        + "," + test_range_pat(0).to_string().as_str()
+        + "," + test_range_pat(3).to_string().as_str()
+        + "," + test_range_pat(99).to_string().as_str());
+
+    // 5. String literal match
+    let sm = match("beta") {
+        "alpha" => 1,
+        "beta" => 2,
+        _ => 3
+    };
+    println(String::from("str_match=") + sm.to_string().as_str());
+
+    // 6. Struct pattern with `..` rest & tuple pattern with `..rest`
+    let rec = Rec { x: 11, y: 22, z: 33 };
+    let Rec { x, .. } = rec;
+    let (h, ..rest) = (10i64, 20i64, 30i64);
+    println(String::from("rest=") + x.to_string().as_str() + "," + h.to_string().as_str() + "," + rest.0.to_string().as_str() + "," + rest.1.to_string().as_str());
+
+    // 7. Array destructuring pattern `[a, b, ..]`
+    let arr = [5i64, 6i64, 7i64];
+    let [a0, a1, ..] = arr;
+    println(String::from("arr_pat=") + a0.to_string().as_str() + "," + a1.to_string().as_str())
+}

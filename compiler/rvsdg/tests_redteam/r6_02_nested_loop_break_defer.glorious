@@ -1,0 +1,41 @@
+// Round 6 - r6_02: Nested loops with `defer` on both outer and inner loops.
+// Verifies `break` in inner loop runs ONLY inner loop's defer (NOT outer loop's defer!),
+// and `continue` runs only the current iteration's defer.
+use std::vec::{Vec};
+
+fn main() -> () / Console {
+    let mut log: Vec<i64> = Vec::new();
+    let mut i = 0i64;
+    while({ i < 2 }) {
+        let cur_i = i;
+        defer { log.push(100 + cur_i) };
+        let mut j = 0i64;
+        loop {
+            if(j >= 4) { break(()) };
+            let cur_j = j;
+            defer { log.push(10 * cur_i + cur_j) };
+            j = j + 1;
+            if(cur_j == 1) { continue() };
+            if(cur_j == 2) { break(()) };
+            log.push(999);
+        };
+        i = i + 1;
+    };
+    // Iteration i=0:
+    //   j=0: log.push(999), defer -> 0
+    //   j=1: continue -> defer -> 1
+    //   j=2: break -> defer -> 2
+    //   end outer i=0 -> defer -> 100
+    // Iteration i=1:
+    //   j=0: log.push(999), defer -> 10
+    //   j=1: continue -> defer -> 11
+    //   j=2: break -> defer -> 12
+    //   end outer i=1 -> defer -> 101
+    // Expected: 999,0,1,2,100,999,10,11,12,101
+    let mut out = String::from("log=");
+    for(0..log.len()) { k =>
+        if(k > 0) { out.push_str(",") };
+        out.push_str(log[k].to_string().as_str());
+    };
+    println(out)
+}

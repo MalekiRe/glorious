@@ -1,0 +1,13 @@
+// Soundness s57: moving a non-copy `String` inside a `for(0..3)` loop body
+// MUST FAIL `rvsdg_cc check` with E0302.
+
+fn eat(s: String) -> usize { s.len() }
+
+fn main() / Console {
+    let s = String::from("hello");
+    let mut tot = 0usize;
+    for(0..3) { _i =>
+        tot = tot + eat(s);
+    };
+    println(tot.to_string());
+}

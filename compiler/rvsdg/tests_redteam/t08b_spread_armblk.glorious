@@ -1,0 +1,6 @@
+// Isolated test: with_spread_ref using arm-block syntax { h, t => ... }
+fn main() -> () / Console {
+    let t2 = (10i64, String::from("two"));
+    let r2b = with_spread_ref(&t2) { h, t => *h + (t.0.len() as i64) };
+    println(String::from("spread2_armblk=") + r2b.to_string().as_str())
+}

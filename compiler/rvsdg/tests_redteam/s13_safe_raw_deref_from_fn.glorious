@@ -1,0 +1,12 @@
+// Soundness test s13: Dereferencing *const i64 returned from fn without type annotation in safe code (MUST FAIL E0401!)
+use std::intrinsics::{ptr_at};
+
+fn get_null() -> *const i64 {
+    unsafe { ptr_at(0usize) }
+}
+
+fn main() -> () / Console {
+    let p = get_null();
+    let v = *p;
+    println(v.to_string())
+}

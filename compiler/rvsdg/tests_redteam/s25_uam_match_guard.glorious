@@ -1,0 +1,11 @@
+// Soundness test s25: Use-after-move across match guard (MUST FAIL E0302!)
+fn eat(s: String) -> usize { s.len() }
+
+fn main() -> () / Console {
+    let s = String::from("hello");
+    let n = match(s) {
+        x if { let _ = eat(x); false } => 0,
+        y => y.len() as i64
+    };
+    println(n.to_string())
+}

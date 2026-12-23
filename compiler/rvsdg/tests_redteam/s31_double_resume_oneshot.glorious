@@ -1,0 +1,16 @@
+// Soundness test s31: Double-resume of a one-shot linear continuation `k` (MUST FAIL E0302!)
+effect Choose { [0, 1] choose() -> i64 }
+
+fn main() -> () / Console {
+    let r = handle ({
+        let x = choose();
+        x * 10
+    }) {
+        v => v,
+        choose(k) =>
+            let first = k(1);
+            let second = k(2);
+            first + second
+    };
+    println(r.to_string())
+}

@@ -1,0 +1,9 @@
+// Soundness test s19: Escaping &local via `else` operator RHS (`opt else { &local }`) (MUST FAIL E0304!)
+fn escape_else(o: Option<&i64>) -> &i64 {
+    let local = 42i64;
+    o else { &local }
+}
+fn main() -> () / Console {
+    let r = escape_else(None);
+    println((*r).to_string())
+}

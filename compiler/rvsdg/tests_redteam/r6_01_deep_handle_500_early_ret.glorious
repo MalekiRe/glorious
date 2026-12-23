@@ -1,0 +1,53 @@
+// Round 6 - r6_01: Recursive `handle` nested 500 levels deep + early `return` from depth 250
+// + verifying outer handler at depth 1 still works cleanly after early return!
+effect Ping {
+    [1, 1] ping(x: i64) -> i64
+}
+
+fn nested_early_ret(depth: i64) -> i64 / {Ping} {
+    if(depth <= 0) {
+        return(77, @nested_early_ret)
+    };
+    handle ({
+        if(depth == 250) {
+            return(ping(10) + 1000, @nested_early_ret)
+        };
+        nested_early_ret(depth - 1) + 1
+    }) {
+        r => r,
+        ping(x, k) => k(x + 1)
+    }
+}
+
+fn deep_500(depth: i64) -> i64 {
+    if(depth <= 0) {
+        ping(0)
+    } else {
+        handle ({
+            deep_500(depth - 1) + 1
+        }) {
+            r => r,
+            ping(x, k) => k(x + 1)
+        }
+    }
+}
+
+fn main() -> () / Console {
+    // Part A: 500 nested handlers all alive simultaneously, bottom performs ping(0) -> inner handler +1, then +500 = 501
+    let d500 = deep_500(500);
+
+    // Part B: Outer handler wraps call that nests 500 handlers and early-returns at depth 250.
+    // At depth 250, inner handler at depth 250 handles ping(10) -> 11, returns 1011 immediately unwinding 250 frames.
+    // Then outer handler MUST STILL BE ACTIVE for ping(20) -> 20 + 100 = 120!
+    let res = handle ({
+        let a = nested_early_ret(500);
+        let b = ping(20);
+        a + b
+    }) {
+        r => r,
+        ping(x, k) => k(x + 100)
+    };
+
+    // Expected: d500=501 outer_after_ret=1381 (1011 + 250 caller frames + 120)
+    println(String::from("d500=") + d500.to_string().as_str() + " outer_after_ret=" + res.to_string().as_str())
+}

@@ -1,0 +1,87 @@
+// Red-team test: Early return / @label / break + defer unwinding + early return out of handle + compound assignments
+use std::vec::{Vec};
+
+effect Ping {
+    [1, 1] ping(x: i64) -> i64
+}
+
+fn early_return_from_handle(log: &mut Vec<i64>) -> i64 {
+    handle ({
+        defer { log.push(99) };
+        let a = ping(1);
+        log.push(a);
+        return(42, @early_return_from_handle);
+        0
+    }) {
+        r => r,
+        ping(x, k) => k(x + 10)
+    }
+}
+
+fn defer_on_break(log: &mut Vec<i64>) {
+    let mut i = 0i64;
+    while({ i < 5 }) {
+        defer { log.push(100 + i) };
+        if(i == 2) { break(()) };
+        i = i + 1
+    };
+    log.push(999)
+}
+
+fn defer_on_label(log: &mut Vec<i64>) -> i64 {
+    @outer {
+        defer { log.push(1) };
+        for(0..3) { i =>
+            defer { log.push(10 + i) };
+            if(i == 1) { @outer(77) }
+        };
+        0
+    }
+}
+
+fn main() -> () / Console {
+    // 1. Early return out of handle + defer + outer handle afterward (stale handler check!)
+    let mut log1: Vec<i64> = Vec::new();
+    let r_out = handle ({
+        let r1 = early_return_from_handle(&mut log1);
+        // After early_return_from_handle returns, THIS ping MUST hit THIS outer handler (returning +1000),
+        // NOT the dead inner handler from early_return_from_handle!
+        let r2 = ping(5);
+        r1 + r2
+    }) {
+        r => r,
+        ping(x, k) => k(x + 1000)
+    };
+    println(String::from("early_handle_ret=") + r_out.to_string().as_str() + " log1_len=" + (log1.len() as i64).to_string().as_str());
+
+    // 2. break + defer inside while loop
+    let mut log2: Vec<i64> = Vec::new();
+    defer_on_break(&mut log2);
+    let mut s2 = String::new();
+    for(0..log2.len()) { i => if(i > 0) { s2.push_str(",") }; s2.push_str(log2[i].to_string().as_str()) };
+    // Expected: 100,101,102,999 (defer runs on break BEFORE 999!)
+    println(String::from("defer_break=") + s2.as_str());
+
+    // 3. @label jump + nested defer
+    let mut log3: Vec<i64> = Vec::new();
+    let lv = defer_on_label(&mut log3);
+    let mut s3 = String::new();
+    for(0..log3.len()) { i => if(i > 0) { s3.push_str(",") }; s3.push_str(log3[i].to_string().as_str()) };
+    // Expected: lv=77, log3=10,11,1
+    println(String::from("defer_label=") + lv.to_string().as_str() + " log3=" + s3.as_str());
+
+    // 4. Compound assignment with side-effecting index expression!
+    let mut a = [10i64, 20i64, 30i64, 40i64];
+    let mut idx = 0usize;
+    let next_idx = fn() -> usize { let r = idx; idx = idx + 1usize; r };
+    a[next_idx()] += 5;
+    // Expected: next_idx() called ONCE (idx == 1), a[0] == 15, a[1] == 20!
+    println(String::from("ca_idx=") + (idx as i64).to_string().as_str() + " a0=" + a[0].to_string().as_str() + " a1=" + a[1].to_string().as_str());
+
+    // 5. Compound assignments on scalars, struct fields, Vec elements
+    let mut x = 10i64;
+    x += 5; x ^= 3; x <<= 2;
+    let mut v: Vec<i64> = Vec::from_array([100, 200]);
+    v[1] += 50;
+    println(String::from("ca_misc=") + x.to_string().as_str() + " v1=" + v[1].to_string().as_str())
+}

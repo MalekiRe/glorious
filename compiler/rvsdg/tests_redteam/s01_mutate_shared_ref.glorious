@@ -1,0 +1,9 @@
+// Soundness test s01: Mutating through shared `&T` via `*r = val` (MUST FAIL E0303!)
+fn mutate_shared(r: &i64) {
+    *r = 999
+}
+fn main() -> () / Console {
+    let x = 1i64;
+    mutate_shared(&x);
+    println(x.to_string())
+}

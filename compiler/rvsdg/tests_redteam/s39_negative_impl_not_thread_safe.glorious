@@ -1,0 +1,20 @@
+// Soundness s39: negative `impl !ThreadSafe for NoSend {}` must reject sending
+// across `spawn_os` (catches front.glorious silently dropping `!` on negative impl).
+// MUST FAIL `rvsdg_cc check` with E0206.
+
+use std::thread::{spawn_os, join_os};
+
+struct NoSend {
+    pub x: i64,
+}
+
+impl !ThreadSafe for NoSend {}
+
+fn main() / Console {
+    let ns = NoSend { x: 42 };
+    let h = spawn_os(fn() -> i64 / {Console} {
+        ns.x
+    });
+    let r = join_os(h);
+    println(r.to_string());
+}

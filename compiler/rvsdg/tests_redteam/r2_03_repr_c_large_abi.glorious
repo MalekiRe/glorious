@@ -1,0 +1,92 @@
+// Round 2 - emit_native stress: #[repr(C)] alignment/padding, nested #[repr(C)], fixed arrays in #[repr(C)],
+// large structs (> 64 bytes -> bcf_copy_bytes loop!), f32/f64 struct fields & extern "C" libm ABI.
+use std::comptime::{size_of, align_of};
+
+extern "C" {
+    fn cos(x: f64) -> f64;
+    fn sin(x: f64) -> f64;
+    fn pow(x: f64, y: f64) -> f64;
+    fn cosf(x: f32) -> f32;
+}
+
+#[repr(C)]
+struct Padded {
+    pub a: u8,
+    pub b: i64,
+    pub c: u8,
+    pub d: i32,
+    pub e: u8,
+    pub f: u16,
+}
+
+#[repr(C)]
+struct NestedC {
+    pub tag: u8,
+    pub pad: Padded,
+    pub tail: u8,
+}
+
+#[repr(C)]
+struct WithFixed {
+    pub head: u8,
+    pub data: [u8; 80], // > 64 bytes to trigger bcf_copy_bytes loop!
+    pub foot: i64,
+}
+
+struct FloatRec {
+    pub a: f32,
+    pub b: f64,
+    pub c: f32,
+}
+
+fn make_large(seed: u8) -> WithFixed {
+    let mut buf = [0u8; 80];
+    for(0..80) { i => buf[i] = ((seed as i64 + (i as i64)) & 255) as u8 };
+    WithFixed { head: seed, data: buf, foot: 987654321 }
+}
+
+fn sum_large(w: WithFixed) -> i64 {
+    let mut s = (w.head as i64) + w.foot;
+    for(0..80) { i => s = s + (w.data[i] as i64) };
+    s
+}
+
+fn set_large(dst: &mut WithFixed, src: WithFixed) {
+    *dst = src
+}
+
+fn main() -> () / Console {
+    // 1. Padded #[repr(C)] layout & field roundtrip
+    let p = Padded { a: 1u8, b: 1000000000000i64, c: 2u8, d: -50000i32, e: 3u8, f: 40000u16 };
+    println(String::from("padded=")
+        + (size_of::<Padded>() as i64).to_string().as_str() + "/" + (align_of::<Padded>() as i64).to_string().as_str()
+        + ":" + (p.a as i64).to_string().as_str() + "," + p.b.to_string().as_str()
+        + "," + (p.c as i64).to_string().as_str() + "," + (p.d as i64).to_string().as_str()
+        + "," + (p.e as i64).to_string().as_str() + "," + (p.f as i64).to_string().as_str());
+
+    // 2. Nested #[repr(C)]
+    let nc = NestedC { tag: 9u8, pad: p, tail: 8u8 };
+    println(String::from("nested_c=")
+        + (size_of::<NestedC>() as i64).to_string().as_str()
+        + ":" + (nc.tag as i64).to_string().as_str() + "," + nc.pad.b.to_string().as_str() + "," + (nc.tail as i64).to_string().as_str());
+
+    // 3. Large struct (> 64 bytes) by value, return by value, and *dst = src
+    let mut lg = make_large(10u8);
+    let s1 = sum_large(lg);
+    set_large(&mut lg, make_large(20u8));
+    let s2 = sum_large(lg);
+    // sum(10 + 0..79) = 10*80 + 79*80/2 = 800 + 3160 = 3960; + head(10) + foot(987654321) = 987658291
+    // sum(20 + 0..79) = 20*80 + 3160 = 4760; + head(20) + foot(987654321) = 987659101
+    println(String::from("large=") + s1.to_string().as_str() + "," + s2.to_string().as_str());
+
+    // 4. f32/f64 struct fields & extern "C" libm calls
+    let fr = FloatRec { a: 1.5f32, b: 2.5, c: 3.5f32 };
+    let (c0, s0, pw, cf0) = unsafe { (cos(0.0), sin(0.0), pow(2.0, 10.0), cosf(0.0f32)) };
+    println(String::from("floats=")
+        + ((fr.a + fr.c) as i64).to_string().as_str() + ","
+        + ((fr.b * 4.0) as i64).to_string().as_str() + ","
+        + (c0 as i64).to_string().as_str() + ","
+        + (s0 as i64).to_string().as_str() + ","
+        + (pw as i64).to_string().as_str() + ","
+        + (cf0 as i64).to_string().as_str())
+}

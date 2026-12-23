@@ -1,0 +1,11 @@
+// Round 2 - Disjoint &mut struct field borrows MUST compile & work (contrast with s17!)
+struct Pair { pub a: i64, pub b: i64 }
+fn add_both(x: &mut i64, y: &mut i64) {
+    *x = *x + 1;
+    *y = *y + 2
+}
+fn main() -> () / Console {
+    let mut p = Pair { a: 10, b: 20 };
+    add_both(&mut p.a, &mut p.b);
+    println(String::from("disjoint=") + p.a.to_string().as_str() + "," + p.b.to_string().as_str())
+}

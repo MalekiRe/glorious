@@ -1,0 +1,21 @@
+// Backend parity test: pure integer/unsigned/shift/loop/match/struct returning exit code
+fn calc(x: i64, y: i64) -> i64 {
+    let a = (x >> 1);              // (-8) >> 1 should be -4!
+    let b = (18446744073709551610u64 / 2u64) > 10u64; // unsigned div + cmp should be true (1)
+    let mut s = 0i64;
+    let mut i = 0i64;
+    while({ i < y }) {
+        s = s + i;
+        i = i + 1
+    };
+    let c = match(s) {
+        10 => 5,
+        _ => 99
+    };
+    // Expected: (-4) + 1 + 10 + 5 = 12 (if signed >> works!)
+    a + (if(b) { 1 } else { 0 }) + s + c
+}
+
+fn main() -> i64 {
+    calc(-8, 5)
+}

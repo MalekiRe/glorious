@@ -34,21 +34,21 @@ hooks:
 
 bootstrap:
 	@mkdir -p $(OUT)
-	ulimit -c 0; GLORIOUS_RT=$(RT) nice -n 19 ionice -c 3 $(GLORIOUS) native --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g1 --stats
-	ulimit -c 0; GLORIOUS_RT=$(RT) nice -n 19 ionice -c 3 $(OUT)/g1 native --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g2 --stats
-	ulimit -c 0; GLORIOUS_RT=$(RT) nice -n 19 ionice -c 3 $(OUT)/g2 native --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g3 --stats
-	$(OUT)/g1 core --library $(LIB) compiler/glorious2.glorious > $(OUT)/g1.core
-	$(OUT)/g2 core --library $(LIB) compiler/glorious2.glorious > $(OUT)/g2.core
+	ulimit -c 0; GLORIOUS_RT=$(RT) nice -n 19 ionice -c 3 $(GLORIOUS) native --library $(LIB) compiler/rvsdg/main.glorious -o $(OUT)/g1 --stats
+	ulimit -c 0; GLORIOUS_RT=$(RT) nice -n 19 ionice -c 3 $(OUT)/g1 native --library $(LIB) compiler/rvsdg/main.glorious -o $(OUT)/g2 --stats
+	ulimit -c 0; GLORIOUS_RT=$(RT) nice -n 19 ionice -c 3 $(OUT)/g2 native --library $(LIB) compiler/rvsdg/main.glorious -o $(OUT)/g3 --stats
+	$(OUT)/g1 core --library $(LIB) compiler/rvsdg/main.glorious > $(OUT)/g1.core
+	$(OUT)/g2 core --library $(LIB) compiler/rvsdg/main.glorious > $(OUT)/g2.core
 	cmp $(OUT)/g1.core $(OUT)/g2.core && echo "CORE_IDENTICAL_OK"
-	$(OUT)/g2 ir --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g2.bc
-	$(OUT)/g3 ir --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g3.bc
+	$(OUT)/g2 bc --library $(LIB) compiler/rvsdg/main.glorious -o $(OUT)/g2.bc
+	$(OUT)/g3 bc --library $(LIB) compiler/rvsdg/main.glorious -o $(OUT)/g3.bc
 	cmp $(OUT)/g2.bc $(OUT)/g3.bc && echo "BC_IDENTICAL_OK"
 
 bootstrap-c99:
 	ulimit -c 0; nice -n 19 ionice -c 3 sh compiler/bootstrap/bootstrap.sh build/bootstrap
 
 check:
-	$(GLORIOUS) check --library $(LIB) compiler/gloriousc.glorious
+	$(GLORIOUS) check --library $(LIB) compiler/rvsdg/main.glorious
 	$(GLORIOUS) check --library $(LIB) compiler/glorious2.glorious
 
 sweep:

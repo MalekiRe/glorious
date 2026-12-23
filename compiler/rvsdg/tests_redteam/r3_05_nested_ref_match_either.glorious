@@ -1,0 +1,32 @@
+// Round 3 - Isolated test: nested match on &Either<Option<Vec<u8>>, Result<i32, String>>
+// Expected: either=35,42,-4
+// Bug: bind_pat_m does not preserve ref_subj on nested enum bindings -> inner match(res) binds Ok(n) by value instead of &i32 -> *n SEGFAULTS!
+use std::vec::{Vec};
+
+enum Either<L, R> {
+    Left(L),
+    Right(R)
+}
+
+fn inspect_either(e: &Either<Option<Vec<u8>>, Result<i32, String>>) -> i64 {
+    match(e) {
+        Either::Left(opt) => match(opt) {
+            Some(v) => (v.len() as i64) * 10 + (v[0] as i64),
+            None => -1
+        },
+        Either::Right(res) => match(res) {
+            Ok(n) => (*n as i64),
+            Err(s) => 0 - (s.len() as i64)
+        }
+    }
+}
+
+fn main() -> () / Console {
+    let e1: Either<Option<Vec<u8>>, Result<i32, String>> = Either::Left(Some(Vec::from_array([5u8, 6u8, 7u8])));
+    let e2: Either<Option<Vec<u8>>, Result<i32, String>> = Either::Right(Ok(42i32));
+    let e3: Either<Option<Vec<u8>>, Result<i32, String>> = Either::Right(Err(String::from("oops")));
+    println(String::from("either=")
+        + inspect_either(&e1).to_string().as_str() + ","
+        + inspect_either(&e2).to_string().as_str() + ","
+        + inspect_either(&e3).to_string().as_str())
+}

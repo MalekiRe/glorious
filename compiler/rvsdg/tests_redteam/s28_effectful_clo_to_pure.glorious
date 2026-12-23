@@ -1,0 +1,12 @@
+// Soundness test s28: Passing an effectful closure (`fn() / {Console}`) to a pure `fn() / {}` parameter (MUST FAIL E0306!)
+fn run_pure(f: fn() -> i64 / {}) -> i64 {
+    f()
+}
+
+fn main() -> () / Console {
+    let r = run_pure(fn() -> i64 / Console {
+        println("sneaky effect!");
+        42
+    });
+    println(r.to_string())
+}

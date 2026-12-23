@@ -1,0 +1,19 @@
+// Soundness s60: calling an effectful function inside a pure closure `fn() -> i64 / {}`
+// MUST FAIL `rvsdg_cc check` with E0306.
+
+effect Secret {
+    leak() -> i64
+}
+
+fn do_secret() -> i64 / {Secret} {
+    leak()
+}
+
+fn main() / Console {
+    let f = fn() -> i64 / {} { do_secret() };
+    let v = handle ({ f() }) {
+        r => r,
+        leak(k) => k(42),
+    };
+    println(v.to_string());
+}

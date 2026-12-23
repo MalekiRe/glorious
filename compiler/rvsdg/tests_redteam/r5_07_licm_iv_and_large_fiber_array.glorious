@@ -1,0 +1,53 @@
+// Round 5 - r5_07: Optimizer & Fiber Stack stress
+// (a) Loop with two 0-init vars (i=0, acc=0) where acc grows faster than bound (checks hoist_checked_iv!)
+// (b) Guarded u64 division by 0 inside a loop that never divides by 0 (checks LICM OP_UDIV hoisting!)
+// (c) 64KB local array inside a fiber handler (checks stack promotion cap vs 128KB fiber stack!)
+effect Yield1 { [0, 1] yield1(v: i64) -> i64 }
+
+#[export_name("r5_guarded_udiv")]
+pub fn guarded_udiv_loop(num: u64, d: u64, n: i64) -> u64 {
+    let mut i = 0i64;
+    let mut acc = 11u64;
+    loop {
+        if(i >= n) { break(()) };
+        if(d != 0u64) {
+            let q = num / d;
+            acc = acc + q
+        };
+        i = i + 1
+    };
+    acc
+}
+
+fn two_zero_vars(bound: i64) -> i64 {
+    let mut i = 0i64;
+    let mut acc = 0i64;
+    while({ i < bound }) {
+        acc = acc + 3;
+        i = i + 1
+    };
+    acc
+}
+
+fn fiber_big_array() -> i64 {
+    handle ({
+        // 64KB array inside a delimited fiber (if stack-promoted unconditionally onto a small fiber stack, can blow stack!)
+        let mut big: [u64; 8192] = [0u64; 8192];
+        big[0] = 10u64;
+        big[4096] = 20u64;
+        big[8191] = 30u64;
+        let a = yield1(big[0] as i64);
+        let b = yield1(big[4096] as i64);
+        a + b + (big[8191] as i64)
+    }) {
+        r => r,
+        yield1(v, k) => 1 + k(v * 2)
+    }
+}
+
+fn main() -> () / Console {
+    let tv = two_zero_vars(10); // Expected: 30
+    let gd = guarded_udiv_loop(100u64, 0u64, 5) as i64; // Expected: 11 (must NOT SIGFPE!)
+    let fb = fiber_big_array(); // Expected: 1 + (1 + (20 + 40 + 30)) = 92
+    println(String::from("opt_fib=") + tv.to_string().as_str() + "," + gd.to_string().as_str() + "," + fb.to_string().as_str())
+}

@@ -1,0 +1,17 @@
+// Soundness s62: linear `Use<[1, 1]>` token consumed in only ONE arm of `match` (leaked in the other arm!)
+// MUST FAIL `rvsdg_cc check` with E0301.
+
+struct LinearTok { pub id: i64 }
+impl Use<[1, 1]> for LinearTok {}
+
+fn consume(t: LinearTok) -> i64 { t.id }
+
+fn main() / Console {
+    let t = LinearTok { id: 9 };
+    let flag = false;
+    let r = match(flag) {
+        true => consume(t),
+        false => 0,
+    };
+    println(r.to_string());
+}

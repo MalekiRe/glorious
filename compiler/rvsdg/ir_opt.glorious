@@ -1,0 +1,3565 @@
+// M3: Unified RVSDG Core IR, Stdlib-to-RVSDG Fusion, 18+ Optimizations, Layout/Niche Engine & Byte-Addressed VM.
+// Single IR for Glorious's entire middle-end, comptime, and all 8 backends. Zero Phi nodes, zero CFG, zero Relooper.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use std::intrinsics::{int_wrapping_mul, int_wrapping_add, int_shl, int_shr, u64_of, f64_add,
+    f64_sub, f64_mul, f64_div, f64_lt, f64_eq, f64_to_int, f64_of_int, f64_sqrt};
+use std::comptime::{comptime_assert, size_of, for_variants_of};
+use crate::front::{hex_dig};
+use crate::interner::{Interner, str_interner_new, intern_str, interner_clear_index};
+
+// ============================================================ 1. NODE KINDS, OPS, TYPES & 32-BYTE RNode
+
+pub const NK_PARAM: u8 = 0u8;
+pub const NK_CONST: u8 = 1u8;
+pub const NK_PRIM: u8 = 2u8;
+pub const NK_CONSTRUCT: u8 = 3u8;
+pub const NK_EXTRACT: u8 = 4u8;
+pub const NK_CALL: u8 = 6u8;
+pub const NK_TAIL: u8 = 7u8;
+pub const NK_GAMMA: u8 = 8u8;
+pub const NK_THETA: u8 = 9u8;
+pub const NK_MEM: u8 = 10u8;
+pub const NK_JUMP: u8 = 15u8;
+
+pub const OP_ADD: u8 = 0u8;
+pub const OP_SUB: u8 = 1u8;
+pub const OP_MUL: u8 = 2u8;
+pub const OP_DIV: u8 = 3u8;
+pub const OP_REM: u8 = 4u8;
+pub const OP_LT: u8 = 5u8;
+pub const OP_EQ: u8 = 6u8;
+pub const OP_LE: u8 = 7u8;
+pub const OP_GT: u8 = 8u8;
+pub const OP_GE: u8 = 9u8;
+pub const OP_NE: u8 = 10u8;
+pub const OP_AND: u8 = 11u8;
+pub const OP_OR: u8 = 12u8;
+pub const OP_XOR: u8 = 13u8;
+pub const OP_SHL: u8 = 14u8;
+pub const OP_SHR: u8 = 15u8;
+pub const OP_BELOW: u8 = 16u8;
+pub const OP_WADD: u8 = 17u8;
+pub const OP_WMUL: u8 = 18u8;
+pub const OP_NEG: u8 = 19u8;
+pub const OP_NOT: u8 = 20u8;
+pub const OP_CAST: u8 = 21u8;
+pub const OP_FADD: u8 = 22u8;
+pub const OP_FSUB: u8 = 23u8;
+pub const OP_FMUL: u8 = 24u8;
+pub const OP_FDIV: u8 = 25u8;
+pub const OP_FLT: u8 = 26u8;
+pub const OP_FEQ: u8 = 27u8;
+pub const OP_FSQRT: u8 = 28u8;
+pub const OP_F2I: u8 = 29u8;
+pub const OP_I2F: u8 = 30u8;
+pub const OP_CADD: u8 = 31u8;
+pub const OP_CSUB: u8 = 32u8;
+pub const OP_CMUL: u8 = 33u8;
+pub const OP_UDIV: u8 = 34u8;
+pub const OP_UREM: u8 = 35u8;
+pub const OP_ULT: u8 = 36u8;
+pub const OP_ULE: u8 = 37u8;
+pub const OP_UGT: u8 = 38u8;
+pub const OP_UGE: u8 = 39u8;
+pub const OP_F32_ADD: u8 = 40u8;
+pub const OP_F32_SUB: u8 = 41u8;
+pub const OP_F32_MUL: u8 = 42u8;
+pub const OP_F32_DIV: u8 = 43u8;
+pub const OP_F64_NARROW: u8 = 44u8;
+pub const OP_F64_WIDEN: u8 = 45u8;
+pub const OP_F32_SQRT: u8 = 46u8;
+pub const OP_F16_TO_F32: u8 = 47u8;
+pub const OP_F16_FROM_F32: u8 = 48u8;
+pub const OP_USHR: u8 = 49u8;
+pub const OP_BITNOT: u8 = 50u8;
+pub const OP_GPU_BASE: u8 = 64u8;
+
+pub const MEM_CELL: u8 = 0u8;
+pub const MEM_LOAD: u8 = 1u8;
+pub const MEM_STORE: u8 = 2u8;
+pub const MEM_ALLOC: u8 = 3u8;
+pub const MEM_FREE: u8 = 4u8;
+pub const MEM_REUSE: u8 = 5u8;
+pub const MEM_GEP: u8 = 6u8;
+pub const MEM_CLONE: u8 = 7u8;
+pub const MEM_REALLOC: u8 = 10u8;
+
+pub const VT_UNIT: u32 = 0u32;
+pub const VT_BOOL: u32 = 1u32;
+pub const VT_I8: u32 = 2u32;
+pub const VT_I16: u32 = 3u32;
+pub const VT_I32: u32 = 4u32;
+pub const VT_I64: u32 = 5u32;
+pub const VT_U8: u32 = 6u32;
+pub const VT_U16: u32 = 7u32;
+pub const VT_U32: u32 = 8u32;
+pub const VT_U64: u32 = 9u32;
+pub const VT_F32: u32 = 10u32;
+pub const VT_F64: u32 = 11u32;
+pub const VT_PTR: u32 = 12u32;
+pub const VT_STR: u32 = 13u32;
+pub const VT_FN: u32 = 14u32;
+pub const VT_STATE: u32 = 15u32;
+pub const VT_NEVER: u32 = 16u32;
+pub const VT_CHAR: u32 = 17u32;
+pub const VT_I128: u32 = 18u32;
+pub const VT_U128: u32 = 19u32;
+pub const VT_USER_BASE: u32 = 32u32;
+pub const ARR_GP_BIT: u32 = 1073741824u32;
+pub const RN_NONE: u32 = 4294967295u32;
+
+pub struct RNode {
+    pub kind: u8, pub sub: u8, pub flags: u16, pub ty: u32,
+    pub a: u32, pub b: u32, pub loc: u32, pub st_in: u32, pub imm: i64
+}
+impl Use<[0, *]> for RNode {}
+pub struct Region { pub params: Vec<u32>, pub nodes: Vec<u32>, pub results: Vec<u32> }
+pub struct SpanSlice { pub start: u32, pub len: u32 }
+impl Use<[0, *]> for SpanSlice {}
+pub struct TypeDef {
+    pub name: String, pub is_enum: Bool, pub is_repr_c: Bool,
+    pub fields: Vec<(String, u32)>, pub field_offs: Vec<u32>,
+    pub variants: Vec<(String, Vec<u32>)>, pub var_fnames: Vec<Vec<String>>,
+    pub size: u32, pub align: u32, pub rt_size: u32, pub rt_align: u32,
+    pub niche_kind: u8, pub niche_off: u32, pub niche_tag: u32
+}
+pub struct FnMeta {
+    pub name: String, pub root_reg: u32, pub param_tys: Vec<u32>, pub ret_ty: u32,
+    pub eff_mask: u64, pub inline_hint: u8, pub export_kind: u8,
+    pub is_extern: Bool, pub is_unsafe: Bool, pub hash: i64, pub line: u32, pub base_sym: u32
+}
+pub enum PatKind { Var(u8), Const(i64), Prim(u8, u32, u32), Call(u32, u32, u32, u32) }
+impl Use<[0, *]> for PatKind {}
+pub struct RewriteRule {
+    pub name: String, pub nodes: Vec<PatKind>, pub arg_pool: Vec<u32>,
+    pub lhs_root: u32, pub rhs_root: u32, pub n_vars: u8
+}
+pub struct OptStats {
+    pub folded: i64, pub gvn_hits: i64, pub inlined: i64, pub licm_hoisted: i64,
+    pub bce_elided: i64, pub mem2reg_promos: i64, pub stack_promos: i64,
+    pub fbip_reuses: i64, pub dce_elided: i64
+}
+impl Use<[0, *]> for OptStats {}
+pub struct SretPlan {
+    pub fn_sz: Vec<i64>, pub fn_al: Vec<i64>, pub nd_stk: Vec<Bool>,
+    pub cell_mut: Vec<Bool>, pub cell_stk_ok: Vec<Bool>
+}
+pub struct TypeTable { pub defs: Vec<TypeDef>, pub comp_kinds: Vec<u8> }
+pub struct RModule {
+    pub nodes: Vec<RNode>, pub regions: Vec<Region>, pub args: Vec<u32>,
+    pub spans: Vec<SpanSlice>, pub fns: Vec<FnMeta>, pub tbl: TypeTable,
+    pub strs: Interner<String>,
+    pub locs: Vec<(u32, u32)>, pub files: Vec<String>, pub link_libs: Vec<String>,
+    pub rewrites: Vec<RewriteRule>,
+    pub main_fn: u32, pub gvn_k: Vec<i64>, pub gvn_v: Vec<u32>, pub stats: OptStats,
+    pub sret: SretPlan
+}
+
+pub fn rmod_new() -> RModule {
+    comptime_assert(size_of::<RNode>() == 32usize, "RNode must be exactly 32 bytes");
+    RModule {
+        nodes: Vec::new(), regions: Vec::new(), args: Vec::new(), spans: Vec::new(),
+        fns: Vec::new(), tbl: TypeTable::new(),
+        strs: str_interner_new(),
+        locs: Vec::from_array([(0u32, 1u32)]), files: Vec::new(), link_libs: Vec::new(),
+        rewrites: Vec::new(),
+        main_fn: RN_NONE, gvn_k: Vec::filled(4096, 0i64), gvn_v: Vec::filled(4096, RN_NONE),
+        stats: OptStats {
+            folded: 0, gvn_hits: 0, inlined: 0, licm_hoisted: 0, bce_elided: 0,
+            mem2reg_promos: 0, stack_promos: 0, fbip_reuses: 0, dce_elided: 0
+        },
+        sret: SretPlan {
+            fn_sz: Vec::new(), fn_al: Vec::new(), nd_stk: Vec::new(),
+            cell_mut: Vec::new(), cell_stk_ok: Vec::new()
+        }
+    }
+}
+pub fn rmod_region(m: &mut RModule, _p: u32) -> u32 {
+    m.regions.push(Region { params: Vec::new(), nodes: Vec::new(), results: Vec::new() });
+    (m.regions.len() - 1) as u32
+}
+pub fn rmod_span(m: &mut RModule, vs: &Vec<u32>) -> u32 {
+    let st = m.args.len() as u32; for(0..vs.len()) { i => m.args.push(vs[i]) };
+    m.spans.push(SpanSlice { start: st, len: vs.len() as u32 }); (m.spans.len() - 1) as u32
+}
+pub fn rmod_str(m: &mut RModule, s: &str) -> u32 { intern_str(&mut m.strs, s) }
+pub fn rmod_loc(m: &mut RModule, fid: u32, ln: u32) -> u32 {
+    m.locs.push((fid, ln));
+    (m.locs.len() - 1) as u32
+}
+fn raw_push(m: &mut RModule, reg: u32, nd: RNode) -> u32 {
+    m.nodes.push(nd); let id = (m.nodes.len() - 1) as u32;
+    if(reg != RN_NONE) {
+        let r = &mut m.regions[reg as usize];
+        if(nd.kind == NK_PARAM) { r.params.push(id) } else { r.nodes.push(id) }
+    };
+    id
+}
+fn rn(k: u8, s: u8, fl: u16, t: u32, a: u32, b: u32, e: u32, l: u32, imm: i64) -> RNode {
+    RNode { kind: k, sub: s, flags: fl, ty: t, a: a, b: b, loc: l, st_in: e, imm: imm }
+}
+pub fn mk_nd(m: &mut RModule, r: u32, k: u8, s: u8, a: u32, b: u32, e: u32, t: u32, l: u32) -> u32 {
+    raw_push(m, r, rn(k, s, 0u16, t, a, b, e, l, 0i64))
+}
+pub fn mk_span_nd(
+    m: &mut RModule,
+    r: u32,
+    k: u8,
+    s: u8,
+    a: u32,
+    v: &Vec<u32>,
+    u: (u32, u32, u32)
+) -> u32 {
+    mk_nd(m, r, k, s, a, rmod_span(m, v), u.0, u.1, u.2)
+}
+
+// ============================================================ 2. GVN, UNIFIED PRIM EVALUATOR & SMART CONSTRUCTORS
+
+pub fn fnv_step(h: i64, x: i64) -> i64 { int_wrapping_mul(h ^ x, 1099511628211i64) }
+fn gvn_intern(m: &mut RModule, reg: u32, nd: RNode) -> u32 {
+    if(m.nodes.len() >= m.gvn_k.len() and { m.gvn_k.len() < 131072 }) {
+        let nc = m.gvn_k.len() * 2;
+        let (mut nk, mut nv) = (Vec::filled(nc, 0i64), Vec::filled(nc, RN_NONE));
+        for(0..m.gvn_k.len()) {
+            i =>
+                let k = m.gvn_k[i]; if(k == 0i64) { continue(()) };
+                let mut s = (k as usize) & (nc - 1);
+                while({ nk[s] != 0i64 }) { s = (s + 1) & (nc - 1) }; nk[s] = k; nv[s] = m.gvn_v[i]
+        };
+        m.gvn_k = nk; m.gvn_v = nv
+    };
+    let mut h = fnv_step(1469598103934665603i64, reg as i64);
+    h = fnv_step(fnv_step(h, (nd.kind as i64) * 256 + (nd.sub as i64)), nd.flags as i64);
+    h = fnv_step(fnv_step(fnv_step(h, nd.a as i64), nd.b as i64), nd.imm);
+    if(h == 0i64) { h = 1i64 };
+    let (cap, mut p, mut s) = (m.gvn_k.len(), 0usize, (h as usize) & (m.gvn_k.len() - 1));
+    while({ m.gvn_k[s] != 0i64 and { p < 16 } }) {
+        if(m.gvn_k[s] == h) {
+            let (id, ex) = (m.gvn_v[s], m.nodes[m.gvn_v[s] as usize]);
+            if(ex.kind == nd.kind and { ex.sub == nd.sub } and { ex.flags == nd.flags }
+                and { ex.a == nd.a } and { ex.b == nd.b } and { ex.imm == nd.imm }
+                and { ex.ty == nd.ty }) {
+                m.stats.gvn_hits = m.stats.gvn_hits + 1;
+                return(id, @gvn_intern)
+            }
+        };
+        s = (s + 1) & (cap - 1); p = p + 1
+    };
+    let id = raw_push(m, reg, nd); if(m.gvn_k[s] == 0i64) { m.gvn_k[s] = h; m.gvn_v[s] = id }; id
+}
+pub fn cast_mask_i64(va: i64, fl: u16) -> i64 {
+    let (msk, sgn) = match(fl as i64) {
+        1 => (255, 128), 2 => (255, 0), 3 => (65535, 32768),
+        4 => (65535, 0), 5 => (4294967295, 2147483648), 6 => (4294967295, 0),
+        _ => return(va, @cast_mask_i64)
+    };
+    let b = va & msk; if(sgn != 0 and { b >= sgn }) { b - sgn * 2 } else { b }
+}
+pub fn eval_prim_op(op: u8, x: i64, y: i64, fl: u16) -> Option<i64> {
+    let sd = y != 0 and { not(x == -9223372036854775807 - 1 and { y == -1 }) };
+    let v = match(op as i64) {
+        0 | 17 | 31 => int_wrapping_add(x, y),
+        1 | 32 => int_wrapping_add(x, int_wrapping_mul(y, -1)),
+        2 | 18 | 33 => int_wrapping_mul(x, y),
+        3 => if(sd) { x / y } else { return(None, @eval_prim_op) },
+        4 => if(sd) { x % y } else { return(None, @eval_prim_op) },
+        5 => (x < y) as i64, 6 => (x == y) as i64, 7 => (x <= y) as i64,
+        8 => (x > y) as i64, 9 => (x >= y) as i64, 10 => (x != y) as i64,
+        11 => x & y, 12 => x | y, 13 => x ^ y,
+        14 => if(y >= 0 and { y < 64 }) { (u64_of(x) << u64_of(y)) as i64 }
+        else { return(None, @eval_prim_op) },
+        15 => if(y >= 0 and { y < 63 }) {
+            if(x < 0) { ((u64_of(x ^ -1) >> u64_of(y)) as i64) ^ -1 } else { int_shr(x, y) }
+        } else { return(None, @eval_prim_op) },
+        16 => x, 19 => int_wrapping_mul(x, -1), 20 => (x == 0) as i64, 21 => cast_mask_i64(x, fl),
+        22 => f64_add(x, y), 23 => f64_sub(x, y), 24 => f64_mul(x, y), 25 => f64_div(x, y),
+        26 => f64_lt(x, y) as i64, 27 => f64_eq(x, y) as i64,
+        28 => f64_sqrt(x, 0), 29 => f64_to_int(x, 0), 30 => f64_of_int(x, 0),
+        34 => if(y != 0) { (u64_of(x) / u64_of(y)) as i64 } else { return(None, @eval_prim_op) },
+        35 => if(y != 0) { (u64_of(x) % u64_of(y)) as i64 } else { return(None, @eval_prim_op) },
+        36 => (u64_of(x) < u64_of(y)) as i64, 37 => (u64_of(x) <= u64_of(y)) as i64,
+        38 => (u64_of(x) > u64_of(y)) as i64, 39 => (u64_of(x) >= u64_of(y)) as i64,
+        49 => if(y >= 0 and { y < 64 }) { (u64_of(x) >> u64_of(y)) as i64 }
+        else { return(None, @eval_prim_op) },
+        50 => x ^ -1, _ => return(None, @eval_prim_op)
+    };
+    Some(v)
+}
+fn is_128(t: u32) -> Bool { t == VT_I128 or { t == VT_U128 } }
+fn fold_c(m: &mut RModule, r: u32, v: i64, ty: u32) -> u32 {
+    m.stats.folded = m.stats.folded + 1; mk_const(m, r, 0u8, v, ty)
+}
+pub fn mk_const(m: &mut RModule, r: u32, s: u8, v: i64, ty: u32) -> u32 {
+    gvn_intern(m, r, rn(NK_CONST, s, 0u16, ty, 0u32, 0u32, RN_NONE, 0u32, v))
+}
+pub fn mk_cast(m: &mut RModule, r: u32, a: u32, fl: u16, ty: u32, lc: u32) -> u32 {
+    let na = nd_at(m, a);
+    if(fl != 0u16 and { na.kind == NK_CONST } and { na.sub == 0u8 }) {
+        fold_c(m, r, cast_mask_i64(na.imm, fl), ty)
+    }
+    else { gvn_intern(m, r, rn(NK_PRIM, OP_CAST, fl, ty, a, RN_NONE, RN_NONE, lc, 0i64)) }
+}
+// Unified algebraic laws: returns (kind, val): 0=none, 1=const(val), 2=lhs, 3=bool(val).
+fn eval_algebra(op: u8, same: Bool, has_c: Bool, c: i64) -> (u8, i64) {
+    let o = op as i64;
+    if(has_c) {
+        let r = match((o, c)) {
+            (0 | 1 | 12 | 13 | 14 | 15 | 17 | 31 | 32 | 49, 0) | (2 | 18 | 33, 1) | (11, -1) =>
+                (2u8, 0),
+            (2 | 18 | 33 | 11, 0) => (1u8, 0), _ => (0u8, 0)
+        };
+        if(r.0 != 0u8) { return(r, @eval_algebra) }
+    };
+    if(not(same)) { return((0u8, 0), @eval_algebra) };
+    match(o) {
+        1 | 13 | 32 => (1u8, 0), 11 | 12 => (2u8, 0),
+        6 | 7 | 9 | 37 | 39 => (3u8, 1), 5 | 8 | 10 | 36 | 38 => (3u8, 0), _ => (0u8, 0)
+    }
+}
+pub fn mk_prim(m: &mut RModule, r: u32, op: u8, a: u32, b: u32, ty: u32, lc: u32) -> u32 {
+    let (na, nb) = (nd_at(m, a), nd_at(m, if(b != RN_NONE) { b } else { a }));
+    let cb = b != RN_NONE and { nb.kind == NK_CONST } and { nb.sub == 0u8 };
+    if(op != OP_BELOW and { op != OP_CAST }
+        and { not(is_128(ty) or { is_128(na.ty) } or { is_128(nb.ty) }) }) {
+        if(na.kind == NK_CONST and { na.sub == 0u8 } and { b == RN_NONE or { cb } }) {
+            if(eval_prim_op(op, na.imm, nb.imm, 0u16)) {
+                v => return(fold_c(m, r, v, ty), @mk_prim)
+            }
+        };
+        let (ak, av) = eval_algebra(op, a == b and { b != RN_NONE }, cb, nb.imm);
+        if(ak == 1u8 or { ak == 3u8 }) {
+            return(fold_c(m, r, av, if(ak == 3u8) { VT_BOOL } else { ty }), @mk_prim)
+        };
+        if(ak == 2u8) { m.stats.folded = m.stats.folded + 1; return(a, @mk_prim) }
+    };
+    let cm = match(op as i64) { 0 | 2 | 6 | 10 | 11 | 12 | 13 | 17 | 18 => true, _ => false };
+    let (oa, ob) = if(cm and { b != RN_NONE } and { a > b }) { (b, a) } else { (a, b) };
+    gvn_intern(m, r, rn(NK_PRIM, op, 0u16, ty, oa, ob, RN_NONE, lc, 0i64))
+}
+pub fn mk_construct(m: &mut RModule, r: u32, tag: u8, els: &Vec<u32>, ty: u32, lc: u32) -> u32 {
+    let sp = rmod_span(m, els);
+    mk_nd(m, r, NK_CONSTRUCT, tag, sp, els.len() as u32, RN_NONE, ty, lc)
+}
+pub fn mk_extract(m: &mut RModule, r: u32, val: u32, idx: u8, ty: u32, lc: u32) -> u32 {
+    let nv = nd_at(m, val);
+    if(nv.kind == NK_CONSTRUCT and { idx == 255u8 }) { fold_c(m, r, nv.sub as i64, VT_I64) }
+    else if(nv.kind == NK_CONSTRUCT and { (idx as u32) < m.spans[nv.a as usize].len }) {
+        m.stats.folded = m.stats.folded + 1; sp_arg(m, m.spans[nv.a as usize], idx as usize)
+    } else { mk_nd(m, r, NK_EXTRACT, idx, val, 0u32, RN_NONE, ty, lc) }
+}
+
+// ============================================================ 3. LAYOUT, NICHE & SHARED AGGREGATE PLANNER
+
+pub fn mem_wcode(ty: u32) -> u8 {
+    match(ty as i64) {
+        2 => 1u8, 1 | 6 => 2u8, 3 => 3u8, 7 => 4u8, 4 => 5u8,
+        8 | 10 | 17 => 6u8, 18 => 7u8, 19 => 8u8, _ => 0u8
+    }
+}
+pub fn wcode_bytes(wc: u8) -> u32 {
+    match(wc as i64) { 1 | 2 => 1u32, 3 | 4 => 2u32, 5 | 6 => 4u32, 7 | 8 => 16u32, _ => 8u32 }
+}
+fn align_up(x: u32, a: u32) -> u32 { if(a <= 1u32) { x } else { ((x + a - 1u32) / a) * a } }
+pub fn rt_slot_size_align(ty: u32) -> (u32, u32) {
+    if(ty == VT_UNIT or { ty == VT_STATE } or { ty == VT_NEVER }) { (0u32, 1u32) }
+    else { let b = wcode_bytes(mem_wcode(ty)); (b, b) }
+}
+fn set_td(td: &mut TypeDef, sz: u32, al: u32, rsz: u32, ral: u32, ni: (u8, u32, u32)) {
+    td.size = sz; td.align = al; td.rt_size = if(rsz == 0u32) { 8u32 } else { rsz };
+    td.rt_align = ral; td.niche_kind = ni.0; td.niche_off = ni.1; td.niche_tag = ni.2
+}
+
+impl TypeTable {
+    pub fn new() -> TypeTable { TypeTable { defs: Vec::new(), comp_kinds: Vec::new() } }
+    pub fn is_user(self: &Self, ty: u32) -> Bool {
+        ty >= VT_USER_BASE and { ((ty - VT_USER_BASE) as usize) < self.defs.len() }
+    }
+    pub fn is_enum(self: &Self, ty: u32) -> Bool {
+        self.is_user(ty) and { self.defs[uti(ty)].is_enum }
+    }
+    pub fn is_arr(self: &Self, ty: u32) -> Bool {
+        self.is_user(ty) and { self.defs[uti(ty)].niche_kind == 2u8 }
+    }
+    pub fn td(self: &Self, ty: u32) -> &TypeDef { &self.defs[uti(ty)] }
+    pub fn td_mut(self: &mut Self, ty: u32) -> &mut TypeDef { &mut self.defs[uti(ty)] }
+    pub fn comp_raw(self: &Self, ty: u32) -> u8 {
+        if(ty >= 1000000u32 and { ty != RN_NONE }
+            and { ((ty - 1000000u32) as usize) < self.comp_kinds.len() }) {
+            self.comp_kinds[(ty - 1000000u32) as usize]
+        } else { 0u8 }
+    }
+    pub fn size_align(self: &Self, ty: u32) -> (u32, u32) {
+        if(ty < VT_USER_BASE) {
+            match(ty as i64) {
+                0 | 15 | 16 => (0u32, 1u32), 1 | 2 | 6 => (1u32, 1u32), 3 | 7 => (2u32, 2u32),
+                4 | 8 | 10 | 17 => (4u32, 4u32), 13 => (16u32, 8u32), 18 | 19 => (16u32, 16u32),
+                _ => (8u32, 8u32)
+            }
+        } else if(ty >= 1000000u32) {
+            if((self.comp_raw(ty) & 127u8) == 9u8) { (16u32, 8u32) } else { (8u32, 8u32) }
+        } else if(self.is_user(ty)) { let td = &self.defs[uti(ty)]; (td.size, td.align) }
+        else { (8u32, 8u32) }
+    }
+    pub fn rt_field_size_align(self: &Self, ty: u32) -> (u32, u32) {
+        if(not(self.is_arr(ty))) { return(rt_slot_size_align(ty), @rt_field_size_align) };
+        let td = &self.defs[uti(ty)];
+        let (es, ea) = self.rt_field_size_align(td.niche_off);
+        (if(td.niche_tag >= ARR_GP_BIT) { 0u32 } else { td.niche_tag * es }, ea)
+    }
+    fn step_lf(self: &Self, fty: u32, st: &mut (u32, u32, (u8, u32, u32))) {
+        let ((fs, fa), ckr) = (self.size_align(fty), self.comp_raw(fty) & 127u8);
+        let (nk, no, nt) = if(fty == VT_BOOL) { (3u8, 0u32, 2u32) }
+        else if(fty == VT_PTR or { fty == VT_FN } or { ckr == 7u8 } or { ckr == 9u8 }) {
+            (1u8, 0u32, 1u32)
+        } else if(self.is_user(fty)) {
+            let td = &self.defs[uti(fty)];
+            if(td.niche_kind == 1u8 or { td.niche_kind == 3u8 }) {
+                (
+                    td.niche_kind,
+                    td.niche_off,
+                    if(td.niche_kind == 1u8) { 1u32 } else { td.niche_tag }
+                )
+            } else { (0u8, 0u32, 0u32) }
+        } else { (0u8, 0u32, 0u32) };
+        st.0 = align_up(st.0, fa);
+        if(nk != 0u8 and { st.2.0 == 0u8 or { nk == 3u8 and { st.2.0 == 1u8 } } }) {
+            st.2 = (nk, st.0 + no, nt)
+        };
+        st.0 = st.0 + fs; if(fa > st.1) { st.1 = fa }
+    }
+    pub fn layout_struct_at(self: &mut Self, ti: usize) {
+        let ni0 = (0u8, 0u32, 0u32);
+        if(self.defs[ti].name.as_str() == "_tup") {
+            let nf = self.defs[ti].fields.len() as u32;
+            set_td(&mut self.defs[ti], nf * 8u32, 8u32, (nf + 1u32) * 8u32, 8u32, ni0);
+            return((), @layout_struct_at)
+        };
+        if(self.defs[ti].niche_kind == 2u8) {
+            let (et, nt) = (self.defs[ti].niche_off, self.defs[ti].niche_tag);
+            let (ln, (es, ea), (rs, ra)) = (
+                if(nt >= ARR_GP_BIT) { 0u32 } else { nt },
+                self.size_align(et),
+                self.rt_field_size_align(et)
+            );
+            set_td(&mut self.defs[ti], ln * es, ea, ln * rs, ra, (2u8, et, nt));
+            return((), @layout_struct_at)
+        };
+        let (mut st, mut rsz, mut ral, mut fo) = ((0u32, 1u32, ni0), 0u32, 1u32, Vec::new());
+        for(0..self.defs[ti].fields.len()) {
+            fi =>
+                let fty = self.defs[ti].fields[fi].1; self.step_lf(fty, &mut st);
+                let (rf, ra) = if(not(self.defs[ti].is_repr_c) and { fty == VT_UNIT }) {
+                    (8u32, 8u32)
+                } else { self.rt_field_size_align(fty) };
+                rsz = align_up(rsz, ra); fo.push(rsz); rsz = rsz + rf; if(ra > ral) { ral = ra }
+        };
+        self.defs[ti].field_offs = fo;
+        set_td(&mut self.defs[ti], align_up(st.0, st.1), st.1, align_up(rsz, ral), ral, st.2)
+    }
+    fn layout_at(self: &mut Self, ti: usize) {
+        if(not(self.defs[ti].is_enum)) {
+            self.layout_struct_at(ti);
+            return((), @layout_at)
+        };
+        let (ni0, nv, mut mp, mut ma, mut pc, mut pv) = (
+            (0u8, 0u32, 0u32),
+            self.defs[ti].variants.len(),
+            0u32,
+            1u32,
+            0usize,
+            (0u32, 1u32, (0u8, 0u32, 0u32))
+        );
+        for(0..nv) {
+            vi =>
+                let mut vst = (0u32, 1u32, ni0);
+                for(0..self.defs[ti].variants[vi].1.len()) {
+                    fi => self.step_lf(self.defs[ti].variants[vi].1 [fi], &mut vst)
+                };
+                if(vst.0 > 0u32) { pc = pc + 1; pv = vst };
+                if(vst.0 > mp) { mp = vst.0 };
+                if(vst.1 > ma) { ma = vst.1 }
+        };
+        let (nu, nni) = ((nv - pc) as u32, if(nv < 256) { (3u8, 0u32, nv as u32) } else { ni0 });
+        let (esz, al, ni) = if(pc == 0) {
+            let s = if(nv <= 1) { 0u32 }
+            else if(nv <= 256) { 1u32 } else if(nv <= 65536) { 2u32 } else { 4u32 };
+            (s, if(s == 0u32) { 1u32 } else { s }, if(s == 1u32) { nni } else { ni0 })
+        } else if(pc == 1 and { pv.2.0 == 1u8 } and { nu == 1u32 }) {
+            (align_up(pv.0, pv.1), pv.1, ni0)
+        } else if(pc == 1 and { pv.2.0 == 3u8 } and { pv.2.2 + nu <= 256u32 }) {
+            let u = pv.2.2 + nu;
+            (align_up(pv.0, pv.1), pv.1, if(u < 256u32) { (3u8, pv.2.1, u) } else { ni0 })
+        } else { (align_up(align_up(1u32, ma) + mp, ma), ma, nni) };
+        set_td(&mut self.defs[ti], esz, al, esz, al, ni)
+    }
+    pub fn layout_type_rec(self: &mut Self, ty: u32, d: i64) {
+        if(d > 6 or { not(self.is_user(ty)) } or { self.defs[uti(ty)].size > 0u32 }) {
+            return((), @layout_type_rec)
+        };
+        let ti = uti(ty);
+        if(self.defs[ti].is_enum) {
+            for(0..self.defs[ti].variants.len()) { vi => for(
+                0..self.defs[ti].variants[vi].1.len()
+            ) {
+                fi =>
+                    let f = self.defs[ti].variants[vi].1 [fi];
+                    if(f != ty) { self.layout_type_rec(f, d + 1) }
+            } }
+        } else if(self.defs[ti].niche_kind == 2u8) {
+            self.layout_type_rec(self.defs[ti].niche_off, d + 1)
+        } else {
+            for(0..self.defs[ti].fields.len()) {
+                fi =>
+                    let f = self.defs[ti].fields[fi].1;
+                    if(f != ty) { self.layout_type_rec(f, d + 1) }
+            }
+        };
+        self.layout_at(ti)
+    }
+    pub fn compute_layouts(self: &mut Self) {
+        for(0..6) { _ => for(0..self.defs.len()) { ti => self.layout_at(ti) } }
+    }
+}
+pub fn extract_off_wc(nd: &RNode) -> (i64, u8) {
+    if(nd.flags != 0u16) { (nd.imm, (nd.flags - 1u16) as u8) }
+    else { (if(nd.sub == 255u8) { 0i64 } else { ((nd.sub as i64) + 1) * 8 }, 0u8) }
+}
+pub fn construct_plan(m: &RModule, nd: &RNode) -> (i64, i64, Bool, Vec<(i64, u8, i64, u32)>) {
+    let (sp, cfl, mut sl) = (m.spans[nd.a as usize], nd.flags & 255u16, Vec::new());
+    let n = sp.len as usize;
+    if(cfl == 1u16 and { m.tbl.is_user(nd.ty) }) {
+        let td = m.tbl.td(nd.ty);
+        for(0..n) { k => if(k < td.field_offs.len() and { k < td.fields.len() }) {
+            let fty = td.fields[k].1; let ar = m.tbl.is_arr(fty);
+            let cs = if(ar) { m.tbl.rt_field_size_align(fty).0 as i64 } else { 0i64 };
+            if(not(ar and { cs == 0 })) {
+                sl.push((td.field_offs[k] as i64, mem_wcode(fty), cs, sp_arg(m, sp, k)))
+            }
+        } };
+        (if(td.rt_size < 8u32) { 8i64 } else { td.rt_size as i64 }, td.rt_align as i64, false, sl)
+    } else if(cfl == 2u16) {
+        let wc = (nd.imm & 255) as u8;
+        let (st, al, cs) = if(m.tbl.is_arr(nd.ty) and { m.tbl.is_arr(m.tbl.td(nd.ty).niche_off) }) {
+            let (es, ea) = m.tbl.rt_field_size_align(m.tbl.td(nd.ty).niche_off);
+            (es as i64, ea as i64, es as i64)
+        } else { (wcode_bytes(wc) as i64, 8i64, 0i64) };
+        for(0..n) { k => sl.push(((k as i64) * st, wc, cs, sp_arg(m, sp, k))) };
+        let nb = (n as i64) * st; (if(nb < 8) { 8i64 } else { nb }, al, false, sl)
+    } else {
+        let b = (nd.sub != 254u8) as i64;
+        for(0..n) { k => sl.push((((k as i64) + b) * 8, 0u8, 0i64, sp_arg(m, sp, k))) };
+        (((if(n == 0) { 1i64 } else { n as i64 }) + b) * 8, 8i64, b != 0, sl)
+    }
+}
+
+// ============================================================ 4. REACHABILITY, RVSDG OPT & UNIFIED PERCEUS ENGINE
+
+const ALL64: u64 = 18446744073709551615u64;
+const NF_ESC: u16 = 1u16;
+const NF_ELEM_ESC: u16 = 2u16;
+const NF_UF: u16 = 4u16;
+const NF_CELL_MUT: u16 = 8u16;
+const NF_CTOR_USED: u16 = 16u16;
+const NF_ALIASED: u16 = 32u16;
+const NF_TUP_CAND: u16 = 64u16;
+const NF_FRESH_CELL: u16 = 128u16;
+const NF_CELL_BAD: u16 = 256u16;
+const NF_SRET_BAD: u16 = 512u16;
+const FF_RET_BOX: u8 = 1u8;
+const FF_LOAD_RET: u8 = 2u8;
+const FF_NO_ESC: u8 = 4u8;
+const FF_FORCE_BOX: u8 = 8u8;
+const FF_RET_NONNULL: u8 = 16u8;
+const FF_ADDR_TAKEN: u8 = 32u8;
+const FF_SRET_FRESH: u8 = 64u8;
+const TF_FREE: u8 = 1u8;
+const TF_TUP_SH: u8 = 2u8;
+
+pub enum Direction { Forward, Backward }
+impl Use<[0, *]> for Direction {}
+
+pub trait Lattice {
+    fn direction(st: &Self) -> Direction;
+    fn step_fn(st: &mut Self, m: &RModule, fi: usize) -> Bool;
+    fn transfer_node(st: &mut Self, m: &RModule, nid: u32) -> Bool;
+}
+
+pub fn solve_region<L: Lattice>(m: &RModule, reg: u32, st: &mut L) -> Bool {
+    if(not(valid_reg(m, reg))) { return(false, @solve_region) };
+    let (r, mut chg, fwd) = (reg_of(m, reg), false, L::direction(st) is Direction::Forward);
+    let n = r.nodes.len();
+    for(0..n) {
+        idx =>
+            let nid = r.nodes[if(fwd) { idx } else { n - 1 - idx }];
+            if(L::transfer_node(st, m, nid)) { chg = true }
+    };
+    chg
+}
+
+pub fn solve_rvsdg<L: Lattice>(m: &RModule, st: &mut L, max_iters: usize) -> Bool {
+    let (mut changed, mut iter) = (true, 0usize);
+    while({ changed and { iter < max_iters } }) {
+        changed = false; iter = iter + 1;
+        for(0..m.fns.len()) {
+            fi => if(m.fns[fi].root_reg != RN_NONE and { L::step_fn(st, m, fi) }) { changed = true }
+        }
+    };
+    changed
+}
+
+pub enum ResourceAction {
+    StackPromote(u32), SretPromote(u32), ReuseToken(u32, u32),
+    DropAfter(u32, u32), DropBeforeStore(u32, u32)
+}
+impl Use<[0, *]> for ResourceAction {}
+
+enum RegQuery { HasEff, HasRetJmp, HasBrkJmp, HasReuse }
+impl Use<[0, *]> for RegQuery {}
+enum FreshKind { Boxed, BoxedNonNull, EnumTup, Sret }
+impl Use<[0, *]> for FreshKind {}
+pub enum VmJmp { None, Break, Return, Continue }
+impl Use<[0, *]> for VmJmp {}
+
+struct PerceusCtx {
+    pub nf: Vec<u16>, pub cell_of: Vec<u32>, pub use_cnt: Vec<u32>,
+    pub ext_seen: Vec<u64>, pub ext_dup: Vec<u64>,
+    pub p_esc: Vec<u64>, pub p_elem_esc: Vec<u64>, pub ret_tup_fresh: Vec<u64>,
+    pub ff: Vec<u8>,
+    pub tf: Vec<u8>,
+    pub eff_pushes: Vec<(i64, u32)>,
+    pub enum_cells: Vec<(u32, u32)>,
+    pub cell_stores: Vec<(u32, u32)>, pub cur_root: u32,
+    pub fn_sz: Vec<i64>, pub cell_mut: Vec<Bool>, pub cell_stk_ok: Vec<Bool>,
+    pub cell_loop: Vec<u32>, pub mode: u8, pub st_fl: u8, pub cur_loop: u32,
+    pub ops: Vec<u32>, pub cell_lp_uses: Vec<(u32, u32)>, pub reach: Vec<Bool>
+}
+
+pub fn push_span_args(m: &RModule, sp_id: u32, out: &mut Vec<u32>) {
+    let sp = m.spans[sp_id as usize]; for(0..(sp.len as usize)) { k => out.push(sp_arg(m, sp, k)) }
+}
+pub fn push_child_regs(m: &RModule, nd: &RNode, out: &mut Vec<u32>) {
+    if(nd.kind == NK_THETA) { out.push(nd.a) }
+    else if(nd.kind == NK_GAMMA) { push_span_args(m, nd.b, out) }
+}
+pub fn child_regs(m: &RModule, nd: &RNode) -> Vec<u32> {
+    let mut v = Vec::new(); push_child_regs(m, nd, &mut v); v
+}
+fn push_ops(m: &RModule, nd: &RNode, out: &mut Vec<u32>) {
+    match(nd.kind as i64) {
+        2 | 10 => out.push(nd.a); out.push(nd.b),
+        3 => push_span_args(m, nd.a, out),
+        4 | 8 | 15 => out.push(nd.a),
+        6 | 7 => if(nd.sub == 1u8) { out.push(nd.a) }; push_span_args(m, nd.b, out),
+        9 => push_span_args(m, nd.b, out),
+        _ => ()
+    }
+}
+fn nd_at(m: &RModule, id: u32) -> RNode { m.nodes[id as usize] }
+fn reg_of(m: &RModule, r: u32) -> &Region { &m.regions[r as usize] }
+fn valid_nd(m: &RModule, id: u32) -> Bool { id != RN_NONE and { (id as usize) < m.nodes.len() } }
+fn valid_reg(m: &RModule, r: u32) -> Bool { r != RN_NONE and { (r as usize) < m.regions.len() } }
+fn is_c0(m: &RModule, id: u32) -> Bool {
+    valid_nd(m, id) and { nd_at(m, id).kind == NK_CONST } and { nd_at(m, id).sub == 0u8 }
+}
+fn c0_val(m: &RModule, id: u32, def: i64) -> i64 {
+    if(is_c0(m, id)) { nd_at(m, id).imm } else { def }
+}
+fn is_mem(nd: &RNode, s: u8) -> Bool { nd.kind == NK_MEM and { nd.sub == s } }
+fn is_cell(m: &RModule, id: u32) -> Bool { valid_nd(m, id) and { is_mem(&nd_at(m, id), MEM_CELL) } }
+fn is_ncast(nd: &RNode) -> Bool {
+    nd.kind == NK_PRIM and { nd.sub == OP_CAST } and { nd.flags == 0u16 }
+}
+fn is_call(nd: &RNode) -> Bool { nd.kind == NK_CALL or { nd.kind == NK_TAIL } }
+fn is_dcall(m: &RModule, nd: &RNode) -> Bool {
+    is_call(nd) and { nd.sub == 0u8 } and { (nd.a as usize) < m.fns.len() }
+}
+fn is_pderiv(nd: &RNode) -> Bool {
+    is_ncast(nd) or { nd.kind == NK_PRIM and { nd.sub <= 1u8 } } or { is_mem(nd, MEM_GEP) }
+}
+fn is_eff(nd: &RNode) -> Bool {
+    is_call(nd) or { nd.kind == NK_MEM } or { nd.kind == NK_JUMP }
+        or { nd.kind == NK_PRIM and { nd.sub >= 80u8 } }
+}
+fn bit_set(m: u64, k: usize) -> Bool { k < 64 and { ((m >> (k as u64)) & 1u64) != 0u64 } }
+pub fn uti(ty: u32) -> usize { (ty - VT_USER_BASE) as usize }
+fn sp_arg(m: &RModule, sp: SpanSlice, k: usize) -> u32 { m.args[(sp.start as usize) + k] }
+fn is_user_ty(m: &RModule, ty: u32) -> Bool { m.tbl.is_user(ty) }
+fn is_enum_ty(m: &RModule, ty: u32) -> Bool { m.tbl.is_enum(ty) }
+fn is_tup_ty(m: &RModule, ty: u32) -> Bool {
+    m.tbl.is_user(ty) and { m.tbl.td(ty).name.as_str() == "_tup" }
+}
+pub fn is_unit_enum(m: &RModule, ty: u32) -> Bool {
+    m.tbl.is_enum(ty)
+        and {
+            let vs = &m.tbl.td(ty).variants;
+            vs.len() > 0 and { all_of(vs.len()) { i => vs[i].1.len() == 0 } }
+        }
+}
+fn has_nf(v: &Vec<u16>, id: u32, b: u16) -> Bool {
+    id != RN_NONE and { (id as usize) < v.len() } and { (v[id as usize] & b) != 0u16 }
+}
+fn set_nf(v: &mut Vec<u16>, id: u32, b: u16) -> Bool {
+    if(id != RN_NONE and { (id as usize) < v.len() } and { (v[id as usize] & b) == 0u16 }) {
+        v[id as usize] = v[id as usize] | b;
+        true
+    }
+    else { false }
+}
+fn mark_sp_nf(m: &RModule, sp_id: u32, msk: u64, v: &mut Vec<u16>, b: u16) {
+    let sp = m.spans[sp_id as usize];
+    for(0..(sp.len as usize)) { k => if(k >= 64 or { bit_set(msk, k) }) { let _ = set_nf(v, sp_arg(m, sp, k), b) }; }
+}
+fn reg_res0(m: &RModule, r: u32) -> u32 {
+    let rg = reg_of(m, r);
+    if(rg.results.len() > 0) { rg.results[0] } else { RN_NONE }
+}
+fn call_esc(nd: &RNode, pe: &Vec<u64>, ext: Bool) -> u64 {
+    if((nd.sub == 0u8 or { ext and { nd.sub == 2u8 } }) and { (nd.a as usize) < pe.len() }) {
+        pe[nd.a as usize]
+    } else { ALL64 }
+}
+pub fn splice_before(m: &mut RModule, reg: u32, nid: u32, ins: &Vec<u32>) {
+    let old = &reg_of(m, reg).nodes;
+    let mut np = Vec::with_capacity(old.len() + ins.len());
+    for(0..old.len()) {
+        k => if(old[k] == nid) { for(0..ins.len()) { h => np.push(ins[h]) } }; np.push(old[k])
+    };
+    m.regions[reg as usize].nodes = np
+}
+fn rewrite_nd(m: &mut RModule, nid: u32, k: u8, s: u8, a: u32) {
+    let o = m.nodes[nid as usize];
+    let imm = if(k == NK_CONST) { 0i64 } else { o.imm };
+    m.nodes[nid as usize] = rn(k, s, 0u16, o.ty, a, RN_NONE, o.st_in, o.loc, imm)
+}
+fn push_raw(m: &mut RModule, k: u8, s: u8, fl: u16, t: u32, a: u32, l: u32) -> u32 {
+    raw_push(m, RN_NONE, rn(k, s, fl, t, a, RN_NONE, RN_NONE, l, 0i64))
+}
+fn clo_env_fn(m: &RModule, nd: &RNode) -> i64 {
+    if((nd.flags & 255u16) != 0u16 or { nd.sub != 0u8 }) { return(-1, @clo_env_fn) };
+    let sp = m.spans[nd.a as usize];
+    if(sp.len >= 1u32 and { valid_nd(m, sp_arg(m, sp, 0)) }) {
+        let f = nd_at(m, sp_arg(m, sp, 0));
+        if(f.kind == NK_CONST and { f.sub == 3u8 } and { f.imm >= 0 }) {
+            return(f.imm, @clo_env_fn)
+        };
+    };
+    -1
+}
+fn node_uses_id(m: &RModule, nid: u32, tgt: u32) -> Bool {
+    if(not(valid_nd(m, nid))) { return(false, @node_uses_id) };
+    let (nd, mut ops) = (nd_at(m, nid), Vec::new()); push_ops(m, &nd, &mut ops);
+    if(any_of(ops.len()) { k => ops[k] == tgt }) { return(true, @node_uses_id) };
+    let cs = child_regs(m, &nd);
+    any_of(cs.len()) { k => valid_reg(m, cs[k]) and {
+        let r = reg_of(m, cs[k]);
+        any_of(r.results.len()) { i => r.results[i] == tgt }
+            or { any_of(r.nodes.len()) { i => node_uses_id(m, r.nodes[i], tgt) } }
+    } }
+}
+fn uses_after(m: &RModule, ns: &Vec<u32>, i: usize, tgt: u32) -> Bool {
+    any_of(ns.len() - i - 1) { q => node_uses_id(m, ns[i + 1 + q], tgt) }
+}
+struct ReachLattice { pub reach: Vec<Bool>, pub done: Vec<Bool>, pub str_used: Vec<Bool> }
+impl Lattice for ReachLattice {
+    fn direction(_st: &ReachLattice) -> Direction { Direction::Forward }
+    fn step_fn(st: &mut ReachLattice, m: &RModule, fi: usize) -> Bool {
+        if(st.reach[fi] and { not(st.done[fi]) }) {
+            st.done[fi] = true;
+            solve_region(m, m.fns[fi].root_reg, st)
+        }
+        else { false }
+    }
+    fn transfer_node(st: &mut ReachLattice, m: &RModule, nid: u32) -> Bool {
+        let (nd, nfns, mut chg) = (nd_at(m, nid), st.reach.len(), false);
+        if(nd.kind == NK_GAMMA or { nd.kind == NK_THETA }) {
+            let cs = child_regs(m, &nd);
+            for(0..cs.len()) { k => if(solve_region(m, cs[k], st)) { chg = true } };
+            return(chg, @transfer_node)
+        };
+        let t = if(is_call(&nd) and { nd.sub == 0u8 or { nd.sub == 2u8 } }) { nd.a as usize }
+        else if(nd.kind == NK_CONST and { nd.sub == 3u8 } and { nd.imm >= 0 }) { nd.imm as usize }
+        else { nfns };
+        if(t < nfns and { not(st.reach[t]) }) { st.reach[t] = true; chg = true };
+        if(nd.kind == NK_CONST and { nd.sub == 2u8 } and { nd.imm >= 0 }
+            and { (nd.imm as usize) < st.str_used.len() }) { st.str_used[nd.imm as usize] = true };
+        chg
+    }
+}
+
+pub fn collect_reachable(m: &RModule) -> (Vec<Bool>, Vec<Bool>) {
+    let nfns = m.fns.len();
+    let mut lat = ReachLattice {
+        reach: Vec::filled(nfns, false), done: Vec::filled(nfns, false),
+        str_used: Vec::filled(m.strs.items.len(), false)
+    };
+    for(0..nfns) {
+        fi =>
+            let ex = m.fns[fi].export_kind == 1u8 and { m.fns[fi].root_reg != RN_NONE };
+            if(fi == (m.main_fn as usize) or { ex }) { lat.reach[fi] = true };
+    };
+    let _ = solve_rvsdg(m, &mut lat, nfns + 1);
+    (lat.reach, lat.str_used)
+}
+fn remap_id(mp: &Vec<(u32, u32)>, id: u32) -> u32 {
+    for(0..mp.len()) { i => if(mp[i].0 == id) { return(mp[i].1, @remap_id) }; }; id
+}
+fn is_flat(m: &RModule, r: u32) -> Bool {
+    r != RN_NONE and { reg_of(m, r).nodes.len() <= 8 }
+        and {
+            all_of(reg_of(m, r).nodes.len()) {
+                i => let k = nd_at(m, reg_of(m, r).nodes[i]).kind; k >= 1u8 and { k <= 4u8 }
+            }
+        }
+}
+fn reg_inline_cost(m: &RModule, r: u32, d: i64, lim: usize) -> usize {
+    if(not(valid_reg(m, r)) or { d > 8 }) { return(lim + 1, @reg_inline_cost) };
+    let ns = &reg_of(m, r).nodes;
+    let mut tot = ns.len();
+    if(tot > lim) { return(lim + 1, @reg_inline_cost) };
+    for(0..ns.len()) {
+        i =>
+            let nd = nd_at(m, ns[i]);
+            if(nd.kind == NK_JUMP and { nd.sub == 0u8 }) { return(lim + 1, @reg_inline_cost) };
+            if(nd.kind == NK_GAMMA or { nd.kind == NK_THETA }) {
+                let cs = child_regs(m, &nd);
+                for(0..cs.len()) {
+                    j =>
+                        tot = tot + reg_inline_cost(m, cs[j], d + 1, lim);
+                        if(tot > lim) { return(lim + 1, @reg_inline_cost) }
+                }
+            }
+    };
+    tot
+}
+fn should_inline(m: &RModule, fi: usize, caller_n: usize) -> Bool {
+    let (r, ih) = (m.fns[fi].root_reg, m.fns[fi].inline_hint);
+    if(r == RN_NONE or { ih == 2u8 } or { caller_n >= 900 }) { return(false, @should_inline) };
+    if(is_flat(m, r)) { return(true, @should_inline) };
+    let nm = m.fns[fi].name.as_str();
+    if(nm.starts_with("rv_")) { return(false, @should_inline) };
+    let is_clo = nm.starts_with("clo_") or { nm.starts_with("thk_") };
+    let lim = if(ih == 3u8) { 80usize } else if(is_clo) { 28usize } else { 0usize };
+    lim > 0 and { reg_inline_cost(m, r, 0, lim) <= lim }
+}
+fn inline_flat(m: &mut RModule, src: u32, dst: u32, nid: u32, av: &Vec<u32>) -> Bool {
+    let (bps, sres, fb) = (
+        reg_of(m, src).params.clone(),
+        reg_of(m, src).results.clone(),
+        nd_at(m, nid).st_in
+    );
+    let (before, dres_n, mut mp) = (
+        reg_of(m, dst).nodes.len(),
+        reg_of(m, dst).results.len(),
+        Vec::new()
+    );
+    for(0..bps.len()) {
+        i =>
+            let ps = nd_at(m, bps[i]).sub as usize;
+            mp.push((bps[i], if(ps < av.len()) { av[ps] } else { fb }))
+    };
+    eff_clone(m, src, dst, &mut mp, 0, true); m.regions[dst as usize].results.truncate(dres_n);
+    let res = if(sres.len() > 0) { remap_id(&mp, sres[0]) }
+    else { raw_push(m, dst, rn(NK_CONST, 4u8, 0u16, VT_UNIT, 0u32, 0u32, RN_NONE, 0u32, 0i64)) };
+    rewrite_nd(m, nid, NK_PRIM, OP_CAST, res);
+    let after = reg_of(m, dst).nodes.len(); let mut np = Vec::with_capacity(after);
+    for(0..before) {
+        k =>
+            let x = reg_of(m, dst).nodes[k];
+            if(x == nid) { for(before..after) { j => np.push(reg_of(m, dst).nodes[j]) } };
+            np.push(x)
+    };
+    m.regions[dst as usize].nodes = np; true
+}
+
+// ============================================================ 4B. COMPOSABLE PARTIALVAL DOMAINS & MINI E-GRAPH
+
+pub enum PartialVal {
+    Known(i64), Range { lo: i64, hi: i64, node: u32 },
+    Aggregate { tag: u8, fields: Vec<PartialVal>, node: u32 },
+    Cell { id: u32, node: u32 }, Dynamic(u32)
+}
+pub effect EvalFail { fail(msg: String) -> () }
+pub effect Residualize { emit_residual(reg: u32, nid: u32) -> u32 }
+pub effect EvalEmit {
+    emit_node(nid: u32, va: i64, vb: i64) -> i64,
+    emit_ctrl(nid: u32, kind: u8, val: i64) -> i64
+}
+
+// Compact PartialVal backing store: tag 0=Dyn, -1=Agg, >0=ranges[tag-1]
+struct PartialEnv {
+    pub tag: Vec<i32>, pub ranges: Vec<(i64, i64)>, pub iv_lt: Vec<(u32, u32)>,
+    pub cur_fn: u32, pub opt_lvl: i64
+}
+fn penv_tag(env: &mut PartialEnv, id: u32, t: i32) {
+    if(id == RN_NONE) { return((), @penv_tag) };
+    while({ env.tag.len() <= (id as usize) }) { env.tag.push(0i32) };
+    env.tag[id as usize] = t
+}
+fn penv_set_range(env: &mut PartialEnv, id: u32, lo: i64, hi: i64) {
+    env.ranges.push((lo, hi)); penv_tag(env, id, env.ranges.len() as i32)
+}
+fn penv_range(m: &RModule, env: &PartialEnv, id0: u32) -> (Bool, i64, i64) {
+    let id = strip_ncast(m, id0);
+    if(not(valid_nd(m, id))) { return((false, 0, 0), @penv_range) };
+    if((id as usize) < env.tag.len() and { env.tag[id as usize] > 0i32 }) {
+        let r = env.ranges[(env.tag[id as usize] - 1i32) as usize];
+        return((true, r.0, r.1), @penv_range)
+    };
+    let nd = nd_at(m, id);
+    if(nd.kind == NK_CONST and { nd.sub == 0u8 }) { (true, nd.imm, nd.imm) } else { (false, 0, 0) }
+}
+fn set_const_nd(m: &mut RModule, env: &mut PartialEnv, nid: u32, v: i64) {
+    rewrite_nd(m, nid, NK_CONST, 0u8, RN_NONE); m.nodes[nid as usize].imm = v;
+    penv_tag(env, nid, 0i32); m.stats.folded = m.stats.folded + 1
+}
+fn penv_inv(m: &RModule, env: &mut PartialEnv, id: u32) {
+    let b = strip_ncast(m, id);
+    if(valid_nd(m, b) and { (b as usize) < env.tag.len() } and { env.tag[b as usize] < 0i32 }) {
+        env.tag[b as usize] = 0i32
+    }
+}
+fn select_gamma_arm(sl: u32, cv: i64, clamp: Bool) -> usize {
+    if(sl == 2u32) { (cv != 0) as usize }
+    else if(cv >= 0 and { (cv as u32) < sl }) { cv as usize }
+    else if(clamp and { sl > 0u32 }) { (sl - 1u32) as usize } else { 999999usize }
+}
+
+// ConstantAndHeapDomain + RangeDomain on primitive nodes.
+fn eval_prim_domains(m: &mut RModule, env: &mut PartialEnv, nid: u32, nd: RNode) {
+    if(is_128(nd.ty) or { nd.sub >= OP_GPU_BASE }) { return((), @eval_prim_domains) };
+    let (op, a, b) = (nd.sub, nd.a, nd.b);
+    let ((ha_ok, la, ha), (hb_ok, lb, hb)) = (penv_range(m, env, a), penv_range(m, env, b));
+    let (ka, kb) = (ha_ok and { la == ha }, b == RN_NONE or { hb_ok and { lb == hb } });
+    if(op == OP_CAST) {
+        if(nd.flags != 0u16 and { ka }) { set_const_nd(m, env, nid, cast_mask_i64(la, nd.flags)) }
+        else if(nd.flags >= 1u16 and { nd.flags <= 6u16 }) {
+            let sgn = (nd.flags & 1u16) != 0u16;
+            let hi = int_shl(1i64, int_shl(8i64, ((nd.flags - 1u16) / 2u16) as i64) - (sgn as i64))
+                - 1;
+            penv_set_range(env, nid, if(sgn) { -hi - 1 } else { 0 }, hi)
+        };
+        return((), @eval_prim_domains)
+    };
+    if(op == OP_BELOW) {
+        if(any_of(env.iv_lt.len()) { k => env.iv_lt[k].0 == a and { env.iv_lt[k].1 == b } }
+            or { ha_ok and { hb_ok } and { la >= 0 } and { ha < lb } }) {
+            rewrite_nd(m, nid, NK_PRIM, OP_CAST, a); m.stats.bce_elided = m.stats.bce_elided + 1
+        };
+        return((), @eval_prim_domains)
+    };
+    if(ka and { kb }) {
+        if(eval_prim_op(op, la, if(b == RN_NONE) { 0 } else { lb }, nd.flags)) {
+            v => set_const_nd(m, env, nid, v); return((), @eval_prim_domains)
+        }
+    };
+    if(b != RN_NONE) {
+        let (ak, av) = eval_algebra(op, a == b, kb, lb);
+        if(ak == 1u8 or { ak == 3u8 }) {
+            set_const_nd(m, env, nid, av);
+            return((), @eval_prim_domains)
+        };
+        if(ak == 2u8) {
+            rewrite_nd(m, nid, NK_PRIM, OP_CAST, a);
+            m.stats.folded = m.stats.folded + 1;
+            return((), @eval_prim_domains)
+        }
+    };
+    let o = op as i64;
+    if(o == 11 and { kb and { lb >= 0 } or { ka and { la >= 0 } } }) {
+        penv_set_range(env, nid, 0, if(kb and { lb >= 0 }) { lb } else { la });
+        return((), @eval_prim_domains)
+    } else if(o == 35 and { kb } and { lb > 0 }) {
+        penv_set_range(env, nid, 0, lb - 1);
+        return((), @eval_prim_domains)
+    }
+    else if(o == 49 and { kb } and { lb >= 1 } and { lb < 64 }) {
+        let lo = if(ha_ok and { la >= 0 }) { (u64_of(la) >> u64_of(lb)) as i64 } else { 0i64 };
+        let hi = (u64_of(if(ha_ok and { la >= 0 }) { ha } else { -1 }) >> u64_of(lb)) as i64;
+        penv_set_range(env, nid, lo, hi); return((), @eval_prim_domains)
+    };
+    if(not(ha_ok and { hb_ok })) { return((), @eval_prim_domains) };
+    let (lim, u) = (4000000000000000000i64, la >= 0 and { lb >= 0 });
+    let safe = la > -lim and { ha < lim } and { lb > -lim } and { hb < lim };
+    let rc = match(o) {
+        5 | 9 | 36 | 39 if o < 10 or { u } =>
+            let is_lt = o == 5 or { o == 36 };
+            if(ha < lb) { is_lt as i64 } else if(la >= hb) { not(is_lt) as i64 } else { -1 },
+        7 | 8 | 37 | 38 if o < 10 or { u } =>
+            let is_le = o == 7 or { o == 37 };
+            if(ha <= lb) { is_le as i64 } else if(la > hb) { not(is_le) as i64 } else { -1 },
+        6 | 10 if ha < lb or { hb < la } => (o == 10) as i64, _ => -1
+    };
+    if(rc >= 0) {
+        set_const_nd(m, env, nid, rc);
+        if(op == OP_UGE and { rc == 0 }) { m.stats.bce_elided = m.stats.bce_elided + 1 };
+        return((), @eval_prim_domains)
+    };
+    match(o) {
+        0 | 17 | 31 if safe => penv_set_range(env, nid, la + lb, ha + hb),
+        1 | 32 if safe => penv_set_range(env, nid, la - hb, ha - lb),
+        2 | 18 | 33 if u and { ha <= 2000000000 } and { hb <= 2000000000 } =>
+            penv_set_range(env, nid, la * lb, ha * hb),
+        _ => ()
+    }
+}
+
+// Residualize (LICM) + Theta IV Range Tracking.
+fn residualize_licm(m: &mut RModule, outer: u32, theta_nid: u32, br: u32) {
+    let (nr, np, mut hoi) = (reg_of(m, br).nodes.len(), reg_of(m, br).params.len(), Vec::new());
+    for(0..nr) {
+        k =>
+            let (bid, brg) = (reg_of(m, br).nodes[k], reg_of(m, br)); let bnd = nd_at(m, bid);
+            let pure = bnd.kind == NK_CONST
+                or {
+                    bnd.kind == NK_PRIM and { bnd.sub < OP_GPU_BASE }
+                        and { match(bnd.sub as i64) { 3 | 4 | 16 | 34 | 35 => false, _ => true } }
+                };
+            if(pure
+                and {
+                    not(any_of(np) { j => brg.params[j] == bnd.a or { brg.params[j] == bnd.b } })
+                }
+                and {
+                    not(any_of(nr) { j => brg.nodes[j] == bnd.a or { brg.nodes[j] == bnd.b } })
+                }) {
+                hoi.push(bid); m.stats.licm_hoisted = m.stats.licm_hoisted + 1
+            }
+    };
+    if(hoi.len() == 0) { return((), @residualize_licm) };
+    let mut keep = Vec::with_capacity(nr - hoi.len());
+    for(0..nr) {
+        k =>
+            let bid = reg_of(m, br).nodes[k];
+            if(not(any_of(hoi.len()) { j => hoi[j] == bid })) { keep.push(bid) }
+    };
+    m.regions[br as usize].nodes = keep; splice_before(m, outer, theta_nid, &hoi)
+}
+fn find_theta_iv(m: &RModule, nid: u32, br: u32) -> (u32, u32, u32, u32) {
+    let z = (RN_NONE, RN_NONE, RN_NONE, RN_NONE);
+    if(not(valid_reg(m, br)) or { reg_of(m, br).results.len() < 2 }) { return(z, @find_theta_iv) };
+    let (isp, brg) = (m.spans[nd_at(m, nid).b as usize], reg_of(m, br));
+    let cnd = nd_at(m, brg.results[0]);
+    if(cnd.kind != NK_PRIM or { cnd.sub != OP_LT }) { return(z, @find_theta_iv) };
+    for(0..brg.params.len()) {
+        pi =>
+            if(pi >= (isp.len as usize) or { pi + 1 >= brg.results.len() }) { continue(()) };
+            let (iv, nxt) = (brg.params[pi], brg.results[pi + 1]); let nnd = nd_at(m, nxt);
+            if(nnd.kind == NK_PRIM and { op_fam(nnd.sub) == OP_ADD } and { nnd.a == iv }
+                and { c0_val(m, nnd.b, 0) == 1 } and { cnd.a == nxt or { cnd.a == iv } }) {
+                return((iv, nxt, sp_arg(m, isp, pi), cnd.b), @find_theta_iv)
+            }
+    };
+    z
+}
+
+// Unified Composable Partial Evaluation over ONE region (ConstantAndHeap + Range + Aggregate + Residualize).
+fn partial_eval_region(m: &mut RModule, env: &mut PartialEnv, reg: u32, d: i64) {
+    if(d > 24 or { not(valid_reg(m, reg)) }) { return((), @partial_eval_region) };
+    let (mut cells, mut clo_st, mut ops, mut i): (
+        Vec<(u32, u32, Bool)>,
+        Vec<(u32, u32)>,
+        Vec<u32>,
+        usize
+    ) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    while({ i < reg_of(m, reg).nodes.len() }) {
+        let nid = reg_of(m, reg).nodes[i]; i = i + 1; let nd = nd_at(m, nid);
+        if(nd.kind == NK_CONST) { continue(()) };
+        let k = nd.kind;
+        if(cells.len() > 0 and { k != NK_GAMMA } and { k != NK_THETA } and { k != NK_JUMP }
+            and { not(is_mem(&nd, MEM_LOAD) and { nd.flags == 0u16 }) }
+            and { not(is_mem(&nd, MEM_STORE)) }) {
+            ops.clear(); push_ops(m, &nd, &mut ops);
+            for(0..cells.len()) {
+                c => if(any_of(ops.len()) { j => ops[j] == cells[c].0 }) { cells[c].2 = true }
+            }
+        };
+        if(k == NK_PRIM) {
+            if(nd.sub <= 1u8 or { nd.sub == OP_WADD } or { nd.sub == OP_CADD }
+                or { nd.sub == OP_CSUB }) { penv_inv(m, env, nd.a); penv_inv(m, env, nd.b) };
+            eval_prim_domains(m, env, nid, nd)
+        } else if(k == NK_CONSTRUCT) { penv_tag(env, nid, -1i32) }
+        else if(k == NK_EXTRACT) {
+            let base = strip_ncast(m, nd.a);
+            if(valid_nd(m, base) and { (base as usize) < env.tag.len() }
+                and { env.tag[base as usize] < 0i32 } and { nd_at(m, base).kind == NK_CONSTRUCT }) {
+                let (cn, (wo, wwc)) = (nd_at(m, base), extract_off_wc(&nd));
+                let (_, _, ht, sl) = construct_plan(m, &cn);
+                if(ht and { wo == 0 } and { wwc == 0u8 }) {
+                    set_const_nd(m, env, nid, cn.sub as i64)
+                }
+                else {
+                    for(0..sl.len()) {
+                        s =>
+                            if(sl[s].0 == wo and { sl[s].1 == wwc } and { sl[s].2 == 0 }) {
+                                rewrite_nd(m, nid, NK_PRIM, OP_CAST, sl[s].3);
+                                break(())
+                            }
+                    }
+                }
+            }
+        } else if(k == NK_GAMMA) {
+            for(0..cells.len()) {
+                c =>
+                    if(not(cells[c].2) and { node_uses_id(m, nid, cells[c].0) }) {
+                        cells[c].2 = true
+                    }
+            };
+            let (sp, (ok, lo, hi)) = (m.spans[nd.b as usize], penv_range(m, env, nd.a));
+            let ai = if(ok and { lo == hi }) { select_gamma_arm(sp.len, lo, false) }
+            else { 999999usize };
+            if(ai < (sp.len as usize) and { valid_reg(m, sp_arg(m, sp, ai)) }) {
+                let ar = sp_arg(m, sp, ai);
+                let (ans, ares) = (reg_of(m, ar).nodes.clone(), reg_res0(m, ar));
+                m.regions[ar as usize].nodes = Vec::new();
+                if(ares != RN_NONE) { rewrite_nd(m, nid, NK_PRIM, OP_CAST, ares) } else {
+                    rewrite_nd(m, nid, NK_CONST, 4u8, RN_NONE)
+                };
+                if(ans.len() > 0) { splice_before(m, reg, nid, &ans) };
+                m.stats.folded = m.stats.folded + 1;
+                i = i - 1
+            } else {
+                for(0..(sp.len as usize)) {
+                    ai => partial_eval_region(m, env, sp_arg(m, sp, ai), d + 1)
+                }
+            }
+        } else if(k == NK_THETA) {
+            for(0..cells.len()) { c => cells[c].2 = true };
+            ops.clear();
+            push_ops(m, &nd, &mut ops);
+            for(0..ops.len()) { j => penv_inv(m, env, ops[j]) };
+            let (siv, (iv, nxt, ini, bnd)) = (env.iv_lt.len(), find_theta_iv(m, nid, nd.a));
+            if(iv != RN_NONE and { c0_val(m, ini, 1) == 0 }) {
+                if(nd_at(m, nxt).sub == OP_CADD) { m.nodes[nxt as usize].sub = OP_WADD };
+                env.iv_lt.push((iv, bnd));
+                let (bok, blo, bhi) = penv_range(m, env, bnd);
+                if(bok and { blo == bhi } and { blo > 0 }) { penv_set_range(env, iv, 0, blo - 1) }
+            };
+            partial_eval_region(m, env, nd.a, d + 1); env.iv_lt.truncate(siv);
+            if(env.opt_lvl >= 2) { residualize_licm(m, reg, nid, nd.a) }
+        } else if(k == NK_JUMP) { for(0..cells.len()) { c => cells[c].2 = true } }
+        else if(is_call(&nd)) {
+            if(nd.sub == 1u8) {
+                let cal = strip_ncast(m, nd.a);
+                if(valid_nd(m, cal)) {
+                    let (cn, sp) = (nd_at(m, cal), m.spans[nd.b as usize]);
+                    let is_clo = cn.kind == NK_CONSTRUCT;
+                    let cf = if(is_clo) { clo_env_fn(m, &cn) }
+                    else if(cn.kind == NK_CONST and { cn.sub == 3u8 }) { cn.imm } else { -1i64 };
+                    if(cf >= 0 and { (cf as usize) < m.fns.len() }
+                        and {
+                            m.fns[cf as usize].param_tys.len()
+                                == (sp.len as usize) + (is_clo as usize)
+                        }) {
+                        if(is_clo) {
+                            let mut na = Vec::from_array([cal]);
+                            push_span_args(m, nd.b, &mut na);
+                            m.nodes[nid as usize].b = rmod_span(m, &na)
+                        };
+                        m.nodes[nid as usize].sub = 0u8; m.nodes[nid as usize].a = cf as u32
+                    }
+                }
+            };
+            let nd2 = nd_at(m, nid);
+            let mut did_in = false;
+            if(is_dcall(m, &nd2) and { (nd2.a as usize) != (env.cur_fn as usize) }) {
+                if(should_inline(m, nd2.a as usize, reg_of(m, reg).nodes.len())) {
+                    ops.clear(); push_span_args(m, nd2.b, &mut ops);
+                    if(inline_flat(m, m.fns[nd2.a as usize].root_reg, reg, nid, &ops)) {
+                        i = i - 1
+                    };
+                    m.stats.inlined = m.stats.inlined + 1; did_in = true
+                }
+            };
+            if(not(did_in)) {
+                ops.clear();
+                push_ops(m, &nd2, &mut ops);
+                for(0..ops.len()) { j => penv_inv(m, env, ops[j]) }
+            }
+        } else if(k == NK_MEM) {
+            let is_clo_tag = nd.sub == MEM_STORE and { nd.flags == 0u16 }
+                and { c0_val(m, nd.b, 0) == 4849368957816119122i64 } and { valid_nd(m, nd.a) }
+                and { clo_env_fn(m, &nd_at(m, nd.a)) >= 0 };
+            if(not(is_clo_tag)
+                and {
+                    nd.sub == MEM_STORE or { nd.sub == MEM_GEP } or { nd.sub == MEM_FREE }
+                        or { nd.sub == MEM_REALLOC }
+                }) { penv_inv(m, env, nd.a) };
+            if(nd.sub == MEM_CELL) { cells.push((nid, nd.a, false)) }
+            else if(nd.sub == MEM_STORE) {
+                if(is_clo_tag) { clo_st.push((nid, nd.a)) };
+                for(0..cells.len()) {
+                    c =>
+                        if(cells[c].0 == nd.b) { cells[c].2 = true };
+                        if(cells[c].0 == nd.a) {
+                            if(nd.flags == 0u16) { cells[c].1 = nd.b } else { cells[c].2 = true }
+                        }
+                }
+            } else if(nd.sub == MEM_LOAD and { nd.flags == 0u16 }) {
+                for(0..cells.len()) { c => if(cells[c].0 == nd.a and { not(cells[c].2) }
+                    and { cells[c].1 != RN_NONE }) {
+                    rewrite_nd(m, nid, NK_PRIM, OP_CAST, cells[c].1);
+                    m.stats.mem2reg_promos = m.stats.mem2reg_promos + 1
+                } }
+            }
+        }
+    };
+    if(cells.len() > 0) {
+        for(0..reg_of(m, reg).nodes.len()) {
+            k =>
+                let (nid, nd) = (reg_of(m, reg).nodes[k], nd_at(m, reg_of(m, reg).nodes[k]));
+                let tgt = if(is_mem(&nd, MEM_STORE)) { nd.a } else { nid };
+                if(any_of(cells.len()) { c => not(cells[c].2) and { cells[c].0 == tgt } }) {
+                    rewrite_nd(m, nid, NK_CONST, 0u8, RN_NONE)
+                }
+        }
+    };
+    if(clo_st.len() > 0) {
+        let (rns, rres) = (reg_of(m, reg).nodes.clone(), reg_of(m, reg).results.clone());
+        for(0..clo_st.len()) {
+            ci =>
+                let (sid, ev) = clo_st[ci];
+                if(
+                    not(any_of(rres.len()) { k => rres[k] == ev }
+                        or {
+                            any_of(rns.len()) {
+                                k => rns[k] != sid and { node_uses_id(m, rns[k], ev) }
+                            }
+                        })
+                ) {
+                    rewrite_nd(m, sid, NK_CONST, 0u8, RN_NONE)
+                }
+        }
+    }
+}
+
+// ============================================================ 4C. DECLARATIVE OpView + ===> REWRITES + ematch
+
+struct ERewrite { pub lhs: u32, pub rhs: RNode }
+impl Use<[0, *]> for ERewrite {}
+infixr 2 ===>
+fn ===>(lhs: u32, rhs: RNode) -> ERewrite { ERewrite { lhs: lhs, rhs: rhs } }
+
+pub enum OpView {
+    MulPow2(u32, i64), DivMulCancel(u32), AddConstAssoc(u32, i64, i64),
+    NotCmp(u8, u32, u32), DoubleUn(u32), FAddFMul(u32, u32, u32), NoMatch
+}
+impl Use<[0, *]> for OpView {}
+
+pub fn log2_exact(v: i64) -> i64 {
+    if(v <= 1 or { (v & (v - 1)) != 0 }) { return(-1, @log2_exact) };
+    let (mut s, mut x) = (0i64, v); while({ x > 1 }) { x = int_shr(x, 1); s = s + 1 }; s
+}
+fn inv_cmp(op: u8) -> u8 {
+    if(op == OP_LT) { OP_GE }
+    else if(op == OP_GE) { OP_LT }
+    else if(op == OP_LE) { OP_GT }
+    else if(op == OP_GT) { OP_LE }
+    else if(op == OP_EQ) { OP_NE }
+    else if(op == OP_NE) { OP_EQ }
+    else if(op == OP_ULT) { OP_UGE }
+    else if(op == OP_UGE) { OP_ULT }
+    else if(op == OP_ULE) { OP_UGT } else if(op == OP_UGT) { OP_ULE } else { 255u8 }
+}
+fn op_fam(op: u8) -> u8 {
+    match(op as i64) { 0 | 17 | 31 => OP_ADD, 2 | 18 | 33 => OP_MUL, _ => op }
+}
+fn rw_peel(m: &RModule, mut id: u32) -> u32 {
+    for(0..16) {
+        _ =>
+            if(not(valid_nd(m, id))) { break(()) };
+            let nd = nd_at(m, id);
+            if(is_ncast(&nd) or { is_mem(&nd, MEM_CELL) and { nd.flags == 0u16 } }) { id = nd.a }
+            else { break(()) }
+    };
+    id
+}
+fn view_enode(m: &RModule, nd: RNode, allow_dc: Bool, fma_fid: u32) -> OpView {
+    let (op, a0, b0) = (nd.sub, strip_ncast(m, nd.a), strip_ncast(m, nd.b));
+    if(op_fam(op) == OP_MUL) {
+        let (sa, sb) = (log2_exact(c0_val(m, a0, 0)), log2_exact(c0_val(m, b0, 0)));
+        return(
+            if(sb > 0) { OpView::MulPow2(nd.a, sb) }
+            else if(sa > 0) { OpView::MulPow2(nd.b, sa) } else { OpView::NoMatch },
+            @view_enode
+        )
+    };
+    if(op == OP_FADD and { fma_fid != RN_NONE }) {
+        let (fa, fb) = (
+            valid_nd(m, a0) and { nd_at(m, a0).kind == NK_PRIM }
+                and { nd_at(m, a0).sub == OP_FMUL },
+            valid_nd(m, b0) and { nd_at(m, b0).kind == NK_PRIM } and { nd_at(m, b0).sub == OP_FMUL }
+        );
+        return(
+            if(fa) { let c = nd_at(m, a0); OpView::FAddFMul(c.a, c.b, nd.b) }
+            else if(fb) { let c = nd_at(m, b0); OpView::FAddFMul(c.a, c.b, nd.a) }
+            else { OpView::NoMatch },
+            @view_enode
+        )
+    };
+    if(not(valid_nd(m, a0)) or { nd_at(m, a0).kind != NK_PRIM }) {
+        return(OpView::NoMatch, @view_enode)
+    };
+    let (ch, dv) = (nd_at(m, a0), c0_val(m, b0, 0));
+    if(allow_dc and { op == OP_DIV or { op == OP_UDIV } } and { log2_exact(dv) > 0 }
+        and {
+            ch.sub == OP_MUL or { ch.sub == OP_CMUL } or { op == OP_UDIV and { ch.sub == OP_WMUL } }
+        }) {
+        if(c0_val(m, strip_ncast(m, ch.b), -9) == dv) {
+            return(OpView::DivMulCancel(ch.a), @view_enode)
+        };
+        if(c0_val(m, strip_ncast(m, ch.a), -9) == dv) {
+            return(OpView::DivMulCancel(ch.b), @view_enode)
+        }
+    } else if(op_fam(op) == OP_ADD and { ch.sub == op } and { is_c0(m, b0) }
+        and { is_c0(m, strip_ncast(m, ch.b)) }) {
+        return(OpView::AddConstAssoc(ch.a, nd_at(m, strip_ncast(m, ch.b)).imm, dv), @view_enode)
+    } else if(op == OP_NOT and { inv_cmp(ch.sub) != 255u8 }) {
+        return(OpView::NotCmp(inv_cmp(ch.sub), ch.a, ch.b), @view_enode)
+    }
+    else if((op == OP_NOT and { ch.ty == VT_BOOL } or { op == OP_NEG } or { op == OP_BITNOT })
+        and { ch.sub == op }) {
+        return(OpView::DoubleUn(ch.a), @view_enode)
+    };
+    OpView::NoMatch
+}
+fn rw_pat(m: &RModule, id0: u32, pn: &mut Vec<PatKind>, ap: &mut Vec<u32>, d: i64) -> Option<u32> {
+    let id = rw_peel(m, id0); if(d > 24 or { not(valid_nd(m, id)) }) { return(None, @rw_pat) };
+    let nd = nd_at(m, id);
+    let pk = if(nd.kind == NK_PARAM and { nd.sub < 64u8 }) { PatKind::Var(nd.sub) }
+    else if(nd.kind == NK_CONST and { nd.sub == 0u8 }) { PatKind::Const(nd.imm) }
+    else if(nd.kind == NK_PRIM and { nd.sub < OP_GPU_BASE } and { nd.sub != OP_BELOW }) {
+        let pa = rw_pat(m, nd.a, pn, ap, d + 1) else { return(None, @rw_pat) };
+        let pb = if(nd.b != RN_NONE) {
+            rw_pat(m, nd.b, pn, ap, d + 1) else { return(None, @rw_pat) }
+        } else { RN_NONE };
+        PatKind::Prim(nd.sub, pa, pb)
+    } else if(is_dcall(m, &nd)) {
+        let (sp, mut av) = (m.spans[nd.b as usize], Vec::new());
+        for(0..(sp.len as usize)) {
+            k => av.push(rw_pat(m, sp_arg(m, sp, k), pn, ap, d + 1) else { return(None, @rw_pat) })
+        };
+        let st = ap.len() as u32; for(0..av.len()) { k => ap.push(av[k]) };
+        PatKind::Call(m.fns[nd.a as usize].base_sym, nd.a, st, av.len() as u32)
+    } else { return(None, @rw_pat) };
+    pn.push(pk); Some((pn.len() - 1) as u32)
+}
+fn rw_stat(m: &RModule, pn: &Vec<PatKind>, ap: &Vec<u32>, pid: u32, vi: i64) -> i64 {
+    match(pn[pid as usize]) {
+        PatKind::Var(x) => if(vi >= 0) { ((x as i64) == vi) as i64 } else { 0 },
+        PatKind::Const(_) => 0,
+        PatKind::Prim(_, a, b) =>
+            (vi < 0) as i64 + rw_stat(m, pn, ap, a, vi)
+                + (if(b != RN_NONE) { rw_stat(m, pn, ap, b, vi) } else { 0 }),
+        PatKind::Call(_, fid, st, ln) =>
+            let mut c = if(vi >= 0) { 0 }
+            else if((fid as usize) < m.fns.len()
+                and { m.fns[fid as usize].name.as_str().starts_with("clone") }) { 50 } else { 20 };
+            for(0..(ln as usize)) { k => c = c + rw_stat(m, pn, ap, ap[(st as usize) + k], vi) }; c
+    }
+}
+pub fn register_rewrite(m: &mut RModule, fi: usize, nps: usize, nc_mask: u64) -> u8 {
+    let root = m.fns[fi].root_reg; if(not(valid_reg(m, root))) { return(0u8, @register_rewrite) };
+    let r = reg_of(m, root);
+    if(any_of(r.nodes.len()) {
+        i =>
+            let nd = nd_at(m, r.nodes[i]);
+            is_dcall(m, &nd)
+                and {
+                    let f = &m.fns[nd.a as usize];
+                    f.name.as_str() == "rv_perform" or { f.eff_mask != 0u64 }
+                }
+    }) { return(1u8, @register_rewrite) };
+    if(r.results.len() == 0) { return(0u8, @register_rewrite) };
+    let rnd = nd_at(m, strip_ncast(m, r.results[0]));
+    if(rnd.kind != NK_PRIM or { rnd.sub != OP_EQ and { rnd.sub != OP_FEQ } }) {
+        return(2u8, @register_rewrite)
+    };
+    let (mut pn, mut ap) = (Vec::new(), Vec::new());
+    let mut lhs = rw_pat(m, rnd.a, &mut pn, &mut ap, 0) else { return(0u8, @register_rewrite) };
+    let mut rhs = rw_pat(m, rnd.b, &mut pn, &mut ap, 0) else { return(0u8, @register_rewrite) };
+    for(0..nps) {
+        pi =>
+            if(bit_set(nc_mask, pi)
+                and {
+                    rw_stat(m, &pn, &ap, lhs, pi as i64) != rw_stat(m, &pn, &ap, rhs, pi as i64)
+                }) { return(3u8, @register_rewrite) }
+    };
+    if(rw_stat(m, &pn, &ap, lhs, -1) < rw_stat(m, &pn, &ap, rhs, -1)) {
+        let t = lhs;
+        lhs = rhs;
+        rhs = t
+    };
+    m.rewrites.push(RewriteRule {
+        name: m.fns[fi].name.clone(),
+        nodes: pn,
+        arg_pool: ap,
+        lhs_root: lhs,
+        rhs_root: rhs,
+        n_vars: nps as u8
+    });
+    0u8
+}
+fn ematch_pat(
+    m: &RModule,
+    rl: &RewriteRule,
+    pid: u32,
+    id0: u32,
+    sub: &mut Vec<u32>,
+    fids: &mut Vec<(u32, u32)>
+) -> Bool {
+    let id = rw_peel(m, id0); if(not(valid_nd(m, id))) { return(false, @ematch_pat) };
+    let nd = nd_at(m, id);
+    match(rl.nodes[pid as usize]) {
+        PatKind::Var(vi) =>
+            let c = sub[vi as usize];
+            if(c == RN_NONE) { sub[vi as usize] = id; true } else {
+                c == id or { is_c0(m, c) and { is_c0(m, id) } and { nd_at(m, c).imm == nd.imm } }
+            },
+        PatKind::Const(v) => nd.kind == NK_CONST and { nd.sub == 0u8 } and { nd.imm == v },
+        PatKind::Prim(op, pa, pb) =>
+            nd.kind == NK_PRIM and { op_fam(op) == op_fam(nd.sub) }
+                and { ematch_pat(m, rl, pa, nd.a, sub, fids) }
+                and { pb == RN_NONE or { ematch_pat(m, rl, pb, nd.b, sub, fids) } },
+        PatKind::Call(bsym, _, st, ln) => is_dcall(m, &nd)
+            and { m.fns[nd.a as usize].base_sym == bsym }
+            and { m.spans[nd.b as usize].len == ln } and {
+            fids.push((bsym, nd.a)); let sp = m.spans[nd.b as usize];
+            all_of(ln as usize) {
+                k => ematch_pat(m, rl, rl.arg_pool[(st as usize) + k], sp_arg(m, sp, k), sub, fids)
+            }
+        }
+    }
+}
+fn eg_inst_pat(
+    m: &mut RModule,
+    ri: usize,
+    pid: u32,
+    tl: (u32, u32),
+    sub: &Vec<u32>,
+    fids: &Vec<(u32, u32)>,
+    added: &mut Vec<u32>
+) -> u32 {
+    let nd = match(m.rewrites[ri].nodes[pid as usize]) {
+        PatKind::Var(vi) => return(sub[vi as usize], @eg_inst_pat),
+        PatKind::Const(v) => rn(NK_CONST, 0u8, 0u16, tl.0, 0u32, 0u32, RN_NONE, tl.1, v),
+        PatKind::Prim(op, pa, pb) =>
+            let a = eg_inst_pat(m, ri, pa, tl, sub, fids, added);
+            let b = if(pb != RN_NONE) { eg_inst_pat(m, ri, pb, tl, sub, fids, added) }
+            else { RN_NONE };
+            rn(NK_PRIM, op, 0u16, tl.0, a, b, RN_NONE, tl.1, 0i64),
+        PatKind::Call(bsym, rfid, st, ln) =>
+            let (mut cfid, mut av) = (rfid, Vec::with_capacity(ln as usize));
+            for(0..fids.len()) { k => if(fids[k].0 == bsym) { cfid = fids[k].1; break(()) } };
+            for(0..(ln as usize)) {
+                k =>
+                    av.push(eg_inst_pat(
+                        m,
+                        ri,
+                        m.rewrites[ri].arg_pool[(st as usize) + k],
+                        (VT_I64, tl.1),
+                        sub,
+                        fids,
+                        added
+                    ))
+            };
+            rn(NK_CALL, 0u8, 0u16, tl.0, cfid, rmod_span(m, &av), RN_NONE, tl.1, 0i64)
+    };
+    let id = raw_push(m, RN_NONE, nd); added.push(id); id
+}
+fn apply_erewrite(m: &mut RModule, rw: ERewrite) { m.nodes[rw.lhs as usize] = rw.rhs }
+fn splice_c(m: &mut RModule, reg: u32, nid: u32, ty: u32, v: i64, lc: u32) -> u32 {
+    let c = raw_push(m, RN_NONE, rn(NK_CONST, 0u8, 0u16, ty, 0u32, 0u32, RN_NONE, lc, v));
+    splice_before(m, reg, nid, &Vec::from_array([c])); c
+}
+fn opt_egraph_region(m: &mut RModule, reg: u32, fma_fid: u32, has_rw: Bool, do_alg: Bool, d: i64) {
+    if(d > 24 or { not(valid_reg(m, reg)) }) { return((), @opt_egraph_region) };
+    let nr = reg_of(m, reg).nodes.len();
+    for(0..nr) {
+        k =>
+            let cs = child_regs(m, &nd_at(m, reg_of(m, reg).nodes[k]));
+            for(0..cs.len()) { ci => opt_egraph_region(m, cs[ci], fma_fid, has_rw, do_alg, d + 1) }
+    };
+    if(has_rw) {
+        let (orig, mut dead): (Vec<u32>, Vec<(u32, u32)>) = (
+            reg_of(m, reg).nodes.clone(),
+            Vec::new()
+        );
+        for(0..orig.len()) {
+            k =>
+                let (nid, nd) = (orig[k], nd_at(m, orig[k]));
+                if(is_ncast(&nd) or { is_mem(&nd, MEM_CELL) and { nd.flags == 0u16 } }) {
+                    continue(())
+                };
+                for(0..m.rewrites.len()) {
+                    ri =>
+                        let (mut sub, mut fids) = (
+                            Vec::filled(m.rewrites[ri].n_vars as usize, RN_NONE),
+                            Vec::new()
+                        );
+                        let (lhs, rhs) = (m.rewrites[ri].lhs_root, m.rewrites[ri].rhs_root);
+                        if(not(ematch_pat(m, &m.rewrites[ri], lhs, nid, &mut sub, &mut fids))) {
+                            continue(())
+                        };
+                        let mut added = Vec::new();
+                        let ex = eg_inst_pat(m, ri, rhs, (nd.ty, nd.loc), &sub, &fids, &mut added);
+                        if(ex != RN_NONE and { ex != nid }) {
+                            if(is_dcall(m, &nd) and { m.spans[nd.b as usize].len > 0u32 }) {
+                                let a0 = sp_arg(m, m.spans[nd.b as usize], 0);
+                                if(valid_nd(m, a0)) {
+                                    let a0n = nd_at(m, a0);
+                                    if(is_mem(&a0n, MEM_CELL) and { a0n.flags == 0u16 }) {
+                                        dead.push((a0n.a, a0))
+                                    }
+                                    else if(is_dcall(m, &a0n)) { dead.push((a0, RN_NONE)) }
+                                }
+                            };
+                            if(added.len() > 0) { splice_before(m, reg, nid, &added) };
+                            rewrite_nd(m, nid, NK_PRIM, OP_CAST, ex); break(())
+                        }
+                }
+        };
+        let (cns, cres) = if(dead.len() > 0) {
+            (reg_of(m, reg).nodes.clone(), reg_of(m, reg).results.clone())
+        } else { (Vec::new(), Vec::new()) };
+        for(0..dead.len()) {
+            di =>
+                let ((tmp, cid), mut drops) = (dead[di], Vec::new());
+                let mut other = any_of(cres.len()) { k => cres[k] == tmp or { cres[k] == cid } };
+                for(0..cns.len()) {
+                    ni =>
+                        let (id, nd) = (cns[ni], nd_at(m, cns[ni]));
+                        if(id != tmp and { id != cid }
+                            and {
+                                node_uses_id(m, id, tmp)
+                                    or { cid != RN_NONE and { node_uses_id(m, id, cid) } }
+                            }) {
+                            let is_dr = is_mem(&nd, MEM_FREE)
+                                or {
+                                    is_dcall(m, &nd)
+                                        and {
+                                            m.fns[nd.a as usize].name.as_str().starts_with("drop")
+                                        }
+                                };
+                            if(is_dr) { drops.push(id) } else { other = true }
+                        }
+                };
+                if(not(other)) {
+                    rewrite_nd(m, tmp, NK_CONST, 0u8, RN_NONE);
+                    if(cid != RN_NONE) { rewrite_nd(m, cid, NK_CONST, 0u8, RN_NONE) };
+                    for(0..drops.len()) { k => rewrite_nd(m, drops[k], NK_CONST, 0u8, RN_NONE) }
+                }
+        }
+    };
+    if(not(do_alg)) { return((), @opt_egraph_region) };
+    let orig = reg_of(m, reg).nodes.clone();
+    let allow_dc = not(any_of(orig.len()) {
+        k =>
+            let nd = nd_at(m, orig[k]);
+            is_dcall(m, &nd) and { m.fns[nd.a as usize].name.as_str() == "glo3_panic_code" }
+    });
+    for(0..orig.len()) {
+        k =>
+            let (nid, nd) = (orig[orig.len() - 1 - k], nd_at(m, orig[orig.len() - 1 - k]));
+            if(nd.kind != NK_PRIM or { nd.sub >= OP_GPU_BASE } or { nd.sub == OP_BELOW }
+                or { is_128(nd.ty) }) { continue(()) };
+            match(view_enode(m, nd, allow_dc, fma_fid)) {
+                OpView::MulPow2(x, s) =>
+                    let sc = splice_c(m, reg, nid, nd.ty, s, nd.loc);
+                    apply_erewrite(
+                        m,
+                        nid ===> rn(NK_PRIM, OP_SHL, 0u16, nd.ty, x, sc, nd.st_in, nd.loc, 0)
+                    ),
+                OpView::DivMulCancel(x) | OpView::DoubleUn(x) =>
+                    rewrite_nd(m, nid, NK_PRIM, OP_CAST, x),
+                OpView::AddConstAssoc(x, ca, cb) =>
+                    let cc = splice_c(m, reg, nid, nd.ty, int_wrapping_add(ca, cb), nd.loc);
+                    apply_erewrite(
+                        m,
+                        nid ===> rn(NK_PRIM, nd.sub, 0u16, nd.ty, x, cc, nd.st_in, nd.loc, 0)
+                    ),
+                OpView::NotCmp(ic, ca, cb) =>
+                    apply_erewrite(
+                        m,
+                        nid ===> rn(NK_PRIM, ic, 0u16, VT_BOOL, ca, cb, nd.st_in, nd.loc, 0)
+                    ),
+                OpView::FAddFMul(fa, fb, fc) =>
+                    let sp = rmod_span(m, &Vec::from_array([fa, fb, fc]));
+                    apply_erewrite(
+                        m,
+                        nid ===> rn(NK_CALL, 0u8, 0u16, nd.ty, fma_fid, sp, nd.st_in, nd.loc, 0)
+                    ),
+                OpView::NoMatch => ()
+            }
+    }
+}
+fn opt_egraph_module(m: &mut RModule, has_rw: Bool, do_alg: Bool) {
+    let mut fma_fid = RN_NONE;
+    if(do_alg) { for(0..m.fns.len()) {
+        fi =>
+            let f = &m.fns[fi];
+            if(f.name.as_str() == "fma" and { f.root_reg != RN_NONE or { f.is_extern } }
+                and { f.param_tys.len() == 3 } and { f.ret_ty == VT_F64 }) {
+                fma_fid = fi as u32;
+                break(())
+            }
+    } };
+    for(0..m.fns.len()) {
+        fi =>
+            if(m.fns[fi].root_reg != RN_NONE) {
+                opt_egraph_region(m, m.fns[fi].root_reg, fma_fid, has_rw, do_alg, 0)
+            }
+    }
+}
+
+fn reg_any(m: &RModule, reg: u32, d: i64, q: RegQuery) -> Bool {
+    if(not(valid_reg(m, reg)) or { d > 24 }) {
+        return(q is RegQuery::HasRetJmp or { q is RegQuery::HasBrkJmp }, @reg_any)
+    };
+    let r = reg_of(m, reg);
+    any_of(r.nodes.len()) {
+        i =>
+            let nd = nd_at(m, r.nodes[i]);
+            let hit = match(q) {
+                RegQuery::HasEff => is_eff(&nd), RegQuery::HasReuse => is_mem(&nd, MEM_REUSE),
+                RegQuery::HasRetJmp => nd.kind == NK_JUMP and { nd.sub == 0u8 },
+                RegQuery::HasBrkJmp => nd.kind == NK_JUMP and { nd.sub != 0u8 }
+            };
+            hit or {
+                (nd.kind == NK_GAMMA
+                    or { not(q is RegQuery::HasBrkJmp) and { nd.kind == NK_THETA } }) and {
+                    let cs = child_regs(m, &nd);
+                    any_of(cs.len()) { j => reg_any(m, cs[j], d + 1, q) }
+                }
+            }
+    }
+}
+struct DceLattice { pub live: Vec<Bool>, pub ops: Vec<u32> }
+fn mark_live(live: &mut Vec<Bool>, id: u32, chg: &mut Bool) {
+    if(id != RN_NONE and { (id as usize) < live.len() } and { not(live[id as usize]) }) {
+        live[id as usize] = true;
+        *chg = true
+    }
+}
+fn mark_live_reg(st: &mut DceLattice, m: &RModule, reg: u32) -> Bool {
+    if(not(valid_reg(m, reg))) { return(false, @mark_live_reg) };
+    let (r, mut chg) = (reg_of(m, reg), false);
+    for(0..r.results.len()) { i => mark_live(&mut st.live, r.results[i], &mut chg) };
+    solve_region(m, reg, st) or { chg }
+}
+impl Lattice for DceLattice {
+    fn direction(_st: &DceLattice) -> Direction { Direction::Backward }
+    fn step_fn(st: &mut DceLattice, m: &RModule, fi: usize) -> Bool {
+        while({ mark_live_reg(st, m, m.fns[fi].root_reg) }) {};
+        false
+    }
+    fn transfer_node(st: &mut DceLattice, m: &RModule, nid: u32) -> Bool {
+        let (nd, mut chg) = (nd_at(m, nid), false); let cs = child_regs(m, &nd);
+        let keep = st.live[nid as usize]
+            or {
+                if(cs.len() > 0) {
+                    any_of(cs.len()) { j => reg_any(m, cs[j], 0, RegQuery::HasEff) }
+                } else { is_eff(&nd) }
+            };
+        if(not(keep)) { return(false, @transfer_node) };
+        mark_live(&mut st.live, nid, &mut chg); mark_live(&mut st.live, nd.st_in, &mut chg);
+        st.ops.clear(); push_ops(m, &nd, &mut st.ops);
+        for(0..st.ops.len()) { k => mark_live(&mut st.live, st.ops[k], &mut chg) };
+        for(0..cs.len()) { j => if(mark_live_reg(st, m, cs[j])) { chg = true } }; chg
+    }
+}
+fn sweep_reg(m: &mut RModule, reg: u32, live: &Vec<Bool>) {
+    if(reg == RN_NONE) { return((), @sweep_reg) };
+    let (nr, mut keep) = (reg_of(m, reg).nodes.len(), Vec::new());
+    for(0..nr) {
+        k =>
+            let nid = reg_of(m, reg).nodes[k];
+            if(live[nid as usize]) {
+                keep.push(nid); let cs = child_regs(m, &nd_at(m, nid));
+                for(0..cs.len()) { ci => sweep_reg(m, cs[ci], live) }
+            } else { m.stats.dce_elided = m.stats.dce_elided + 1 }
+    };
+    if(keep.len() < nr) { m.regions[reg as usize].nodes = keep }
+}
+fn clo_scan_p0(m: &RModule, reg: u32, p0: u32, msk: &mut u64, safe: &mut Bool, d: i64) {
+    if(not(valid_reg(m, reg)) or { d > 24 } or { not(*safe) }) {
+        *safe = false;
+        return((), @clo_scan_p0)
+    };
+    let r = reg_of(m, reg);
+    if(any_of(r.results.len()) { k => r.results[k] == p0 }) { *safe = false };
+    for(0..r.nodes.len()) {
+        i =>
+            let nd = nd_at(m, r.nodes[i]);
+            if(nd.kind == NK_EXTRACT and { nd.a == p0 }) {
+                if((nd.sub as usize) < 64) { *msk = *msk | (1u64 << (nd.sub as u64)) }
+                else { *safe = false }
+            } else {
+                let mut ops = Vec::new(); push_ops(m, &nd, &mut ops);
+                if(any_of(ops.len()) { k => ops[k] == p0 }) { *safe = false };
+                let cs = child_regs(m, &nd);
+                for(0..cs.len()) { ci => clo_scan_p0(m, cs[ci], p0, msk, safe, d + 1) }
+            }
+    }
+}
+fn prune_clo_reg(m: &mut RModule, reg: u32, fr: u32, zid: &mut u32, d: i64) {
+    if(not(valid_reg(m, reg)) or { d > 24 }) { return((), @prune_clo_reg) };
+    let mut i = 0usize;
+    while({ i < reg_of(m, reg).nodes.len() }) {
+        let (nid, nd) = (reg_of(m, reg).nodes[i], nd_at(m, reg_of(m, reg).nodes[i])); i = i + 1;
+        if(nd.kind != NK_CONSTRUCT) {
+            let cs = child_regs(m, &nd);
+            for(0..cs.len()) { ci => prune_clo_reg(m, cs[ci], fr, zid, d + 1) };
+            continue(())
+        };
+        let cf = clo_env_fn(m, &nd);
+        if(cf < 0 or { (cf as usize) >= m.fns.len() }) { continue(()) };
+        let cr = m.fns[cf as usize].root_reg;
+        if(cr == RN_NONE or { reg_of(m, cr).params.len() == 0 }) { continue(()) };
+        let (mut msk, mut safe, sp) = (0u64, true, m.spans[nd.a as usize]);
+        clo_scan_p0(m, cr, reg_of(m, cr).params[0], &mut msk, &mut safe, 0);
+        if(not(safe)
+            or {
+                not(any_of(sp.len as usize) {
+                    k => k >= 1 and { k < 64 } and { not(bit_set(msk, k)) }
+                })
+            }) { continue(()) };
+        if(*zid == RN_NONE) {
+            *zid = push_raw(m, NK_CONST, 0u8, 0u16, VT_I64, RN_NONE, 0u32);
+            splice_before(m, fr, reg_of(m, fr).nodes[0], &Vec::from_array([*zid]));
+            if(reg == fr) { i = i + 1 }
+        };
+        let mut na = Vec::with_capacity(sp.len as usize);
+        for(0..(sp.len as usize)) {
+            k =>
+                na.push(if(k >= 1 and { k < 64 } and { not(bit_set(msk, k)) }) { *zid }
+                else { sp_arg(m, sp, k) })
+        };
+        m.nodes[nid as usize].a = rmod_span(m, &na)
+    }
+}
+
+// Unified Perceus / Escape / Ownership / Sret / Live FBIP Engine over ONE PerceusCtx + solve_rvsdg<L: Lattice>
+fn ptr_base(m: &RModule, id: u32, d: i64) -> u32 {
+    if(not(valid_nd(m, id)) or { d > 8 }) { return(RN_NONE, @ptr_base) };
+    let nd = nd_at(m, id);
+    if(nd.kind == NK_CONSTRUCT or { nd.kind == NK_PARAM } or { is_call(&nd) }) { id }
+    else if(is_ncast(&nd) or { is_mem(&nd, MEM_GEP) }) { ptr_base(m, nd.a, d + 1) }
+    else if(nd.kind == NK_PRIM and { nd.sub <= 1u8 }) {
+        let ba = ptr_base(m, nd.a, d + 1);
+        if(ba != RN_NONE) { ba }
+        else if(nd.sub == OP_ADD) { ptr_base(m, nd.b, d + 1) } else { RN_NONE }
+    } else { RN_NONE }
+}
+fn ctor_nf(m: &RModule, nd: &RNode, pc: &mut PerceusCtx, sk: usize, fl: (u16, u16, i64)) -> Bool {
+    let (sl, mut chg) = (construct_plan(m, nd).3, false);
+    for(sk..sl.len()) {
+        k =>
+            if(if(sl[k].2 == 0) { set_nf(&mut pc.nf, sl[k].3, fl.0) } else {
+                mark_copy_nf(m, pc, sl[k].3, fl)
+            }) { chg = true }
+    };
+    chg
+}
+fn mark_copy_nf(m: &RModule, pc: &mut PerceusCtx, id: u32, fl: (u16, u16, i64)) -> Bool {
+    if(not(valid_nd(m, id))) { return(false, @mark_copy_nf) };
+    let (nd, bm, be, d) = (nd_at(m, id), fl.0, fl.1, fl.2);
+    if(d < 8 and { nd.kind == NK_CONSTRUCT }) { ctor_nf(m, &nd, pc, 0, (bm, be, d + 1)) }
+    else if(be == 0u16) { set_nf(&mut pc.nf, id, bm) }
+    else if(nd.kind == NK_PARAM) { set_nf(&mut pc.nf, id, be) }
+    else if(d >= 8) { not(is_call(&nd)) and { set_nf(&mut pc.nf, id, bm) } }
+    else if(is_ncast(&nd) or { is_mem(&nd, MEM_GEP) } or { nd.kind == NK_EXTRACT }) {
+        mark_copy_nf(m, pc, nd.a, (bm, be, d + 1))
+    }
+    else if(pc.cell_mut.len() > 0 and { is_mem(&nd, MEM_LOAD) } and { is_cell(m, nd.a) }) {
+        let cid = nd.a;
+        if(not(pc.cell_mut[cid as usize])) { mark_copy_nf(m, pc, nd_at(m, cid).a, (bm, be, d + 1)) }
+        else if(pc.cell_stk_ok[cid as usize]) {
+            let mut chg = mark_copy_nf(m, pc, nd_at(m, cid).a, (bm, be, d + 1));
+            for(0..pc.cell_stores.len()) {
+                k =>
+                    if(pc.cell_stores[k].0 == cid
+                        and { mark_copy_nf(m, pc, pc.cell_stores[k].1, (bm, be, d + 1)) }) {
+                        chg = true
+                    }
+            };
+            chg
+        } else { set_nf(&mut pc.nf, id, bm) }
+    } else if(nd.kind == NK_PRIM and { nd.sub <= 1u8 }) {
+        let b = ptr_base(m, id, 0);
+        if(b != RN_NONE and { b != id }) { mark_copy_nf(m, pc, b, (bm, be, d + 1)) } else {
+            set_nf(&mut pc.nf, id, bm)
+        }
+    } else if(nd.kind == NK_GAMMA) {
+        let (cs, mut chg, sret_m) = (child_regs(m, &nd), false, pc.fn_sz.len() > 0);
+        for(0..cs.len()) { gk => if(valid_reg(m, cs[gk])) {
+            let gr = reg_of(m, cs[gk]);
+            let lim = if(sret_m and { gr.results.len() > 1 }) { 1usize } else { gr.results.len() };
+            for(0..lim) {
+                ri => if(mark_copy_nf(m, pc, gr.results[ri], (bm, be, d + 1))) { chg = true }
+            }
+        } };
+        chg
+    } else { not(is_call(&nd)) and { set_nf(&mut pc.nf, id, bm) } }
+}
+fn mark_cell_bad(pc: &mut PerceusCtx, id: u32) {
+    let _ = set_nf(&mut pc.nf, id, NF_CELL_BAD | NF_SRET_BAD); pc.cell_mut[id as usize] = true
+}
+
+fn copy_bools(v: &Vec<Bool>) -> Vec<Bool> {
+    let mut o = Vec::with_capacity(v.len()); for(0..v.len()) { i => o.push(v[i]) }; o
+}
+fn add_esc(pc: &mut PerceusCtx, id: u32, chg: &mut Bool) {
+    if(set_nf(&mut pc.nf, id, NF_ESC)) { *chg = true }
+}
+fn add_cp(m: &RModule, pc: &mut PerceusCtx, id: u32, chg: &mut Bool) {
+    if(mark_copy_nf(m, pc, id, (NF_ESC, NF_ELEM_ESC, 0))) { *chg = true }
+}
+fn acc_fresh(is_sr: Bool, rv: i64, st: &mut i64) -> i64 {
+    if(is_sr) { if(rv > 0) { 1 } else { -1 } }
+    else if(rv == 0) { 0 } else { if(rv > *st) { *st = rv }; -1 }
+}
+
+// st_fl bits: 1=sret_m, 2=ret_cp, 4=esc_res, 8=is_sret_root, 16=in_loop, 32=in_theta
+fn perceus_reg(pc: &mut PerceusCtx, m: &RModule, reg: u32) -> Bool {
+    if(not(valid_reg(m, reg))) { return(false, @perceus_reg) };
+    let (r, mut chg, fl) = (reg_of(m, reg), false, pc.st_fl);
+    if(pc.mode == 1u8) {
+        for(0..r.results.len()) {
+            i =>
+                let rid = r.results[i]; pc.ops.push(rid); let _ = set_nf(&mut pc.nf, rid, NF_UF);
+                if(is_cell(m, rid)) { mark_cell_bad(pc, rid) }
+        }
+    } else if((fl & 1u8) != 0u8 and { (fl & 32u8) == 0u8 } and { r.results.len() > 0 }) {
+        if((fl & 8u8) != 0u8) { add_cp(m, pc, r.results[0], &mut chg) }
+        else if((fl & 4u8) != 0u8) { add_esc(pc, r.results[0], &mut chg) }
+    } else if((fl & 4u8) != 0u8) {
+        for(0..r.results.len()) { i => add_esc(pc, r.results[i], &mut chg) }
+    };
+    solve_region(m, reg, pc) or { chg }
+}
+impl Lattice for PerceusCtx {
+    fn direction(st: &PerceusCtx) -> Direction { if(st.mode >= 2u8) { Direction::Forward } else { Direction::Backward } }
+    fn step_fn(pc: &mut PerceusCtx, m: &RModule, fi: usize) -> Bool {
+        let rt = m.fns[fi].root_reg;
+        if(pc.mode >= 2u8) {
+            let (fl, mut chg) = (pc.ff[fi], false);
+            if(pc.mode == 3u8) {
+                if(pc.fn_sz[fi] > 0 and { (fl & FF_SRET_FRESH) == 0u8 }
+                    and { reg_rets_ok(m, (rt, rt), pc, FreshKind::Sret, true, 0) > 0 }) {
+                    pc.ff[fi] = fl | FF_SRET_FRESH; chg = true
+                }
+            } else if((fl & FF_FORCE_BOX) == 0u8) {
+                if((fl & FF_RET_BOX) != 0u8
+                    and { reg_rets_ok(m, (rt, rt), pc, FreshKind::Boxed, true, 0) == 0 }) {
+                    pc.ff[fi] = pc.ff[fi] & (255u8 ^ FF_RET_BOX); chg = true
+                };
+                if((fl & FF_RET_NONNULL) != 0u8
+                    and { reg_rets_ok(m, (rt, rt), pc, FreshKind::BoxedNonNull, true, 0) == 0 }) {
+                    pc.ff[fi] = pc.ff[fi] & (255u8 ^ FF_RET_NONNULL); chg = true
+                }
+            };
+            return(chg, @step_fn)
+        };
+        if(pc.mode == 1u8) {
+            pc.cur_root = rt; pc.cur_loop = RN_NONE; pc.ops.clear(); pc.cell_lp_uses.clear();
+            let (rty, rv, nfns) = (m.fns[fi].ret_ty, reg_res0(m, rt), m.fns.len());
+            if(not(m.fns[fi].is_extern) and { is_user_ty(m, rty) } and { not(is_unit_enum(m, rty)) }
+                and { not(m.tbl.td(rty).is_repr_c) } and { valid_nd(m, rv) }
+                and { is_mem(&nd_at(m, rv), MEM_LOAD) }) {
+                let (cid, rns) = (nd_at(m, rv).a, &reg_of(m, rt).nodes);
+                let is_ht = any_of(rns.len()) {
+                    k =>
+                        let cn = nd_at(m, rns[k]);
+                        is_call(&cn) and { cn.sub == 2u8 } and { (cn.a as usize) < nfns }
+                            and { m.fns[cn.a as usize].name.as_str() == "glo3_heap_take" }
+                            and { sp_arg(m, m.spans[cn.b as usize], 1) == cid }
+                };
+                if(is_ht) { pc.ff[fi] = pc.ff[fi] | FF_RET_BOX | FF_FORCE_BOX }
+            };
+            let _ = perceus_reg(pc, m, rt);
+            for(0..pc.ops.len()) {
+                k =>
+                    let id = pc.ops[k];
+                    if(id != RN_NONE and { (id as usize) < pc.use_cnt.len() }) {
+                        pc.use_cnt[id as usize] = pc.use_cnt[id as usize] + 1u32
+                    }
+            };
+            for(0..pc.cell_lp_uses.len()) {
+                k =>
+                    let (cid, lp) = pc.cell_lp_uses[k];
+                    if(pc.cell_loop[cid as usize] != lp) {
+                        let _ = set_nf(&mut pc.nf, cid, NF_SRET_BAD)
+                    }
+            };
+            return(false, @step_fn)
+        };
+        if(pc.reach.len() > 0 and { not(pc.reach[fi]) }) { return(false, @step_fn) };
+        let (sret_m, ret_cp) = (pc.fn_sz.len() > 0, pc.fn_sz.len() > 0 and { pc.fn_sz[fi] > 0 });
+        pc.st_fl = 4u8 | (if(sret_m) { 1u8 } else { 0u8 }) | (if(ret_cp) { 10u8 } else { 0u8 });
+        let mut chg = perceus_reg(pc, m, rt);
+        let (mut nm, mut enm) = (pc.p_esc[fi], pc.p_elem_esc[fi]);
+        if((pc.ff[fi] & FF_NO_ESC) != 0u8) { nm = 0u64; enm = 0u64 } else {
+            let ps = &reg_of(m, rt).params;
+            for(0..ps.len()) {
+                pi =>
+                    let (pid, s) = (ps[pi], nd_at(m, ps[pi]).sub as usize);
+                    if(s < 64) {
+                        let b = 1u64 << (s as u64);
+                        if(has_nf(&pc.nf, pid, NF_ESC)) { nm = nm | b };
+                        if(has_nf(&pc.nf, pid, NF_ELEM_ESC)) { enm = enm | b }
+                    }
+            }
+        };
+        if(nm != pc.p_esc[fi] or { enm != pc.p_elem_esc[fi] }) {
+            pc.p_esc[fi] = nm; pc.p_elem_esc[fi] = enm; chg = true
+        };
+        chg
+    }
+    fn transfer_node(pc: &mut PerceusCtx, m: &RModule, nid: u32) -> Bool {
+        let (nd, se, own, mut chg) = (nd_at(m, nid), has_nf(&pc.nf, nid, NF_ESC), pc.mode == 1u8, false);
+        let (a, b, sret_m) = (nd.a, nd.b, (pc.st_fl & 1u8) != 0u8);
+        if(own) {
+            let os = pc.ops.len(); push_ops(m, &nd, &mut pc.ops);
+            let cld = nd.kind == NK_CONSTRUCT or { nd.kind == NK_THETA }
+                or { is_mem(&nd, MEM_CELL) } or { is_mem(&nd, MEM_STORE) };
+            let cc = not(is_mem(&nd, MEM_LOAD)) and { not(is_mem(&nd, MEM_STORE)) };
+            for(os..pc.ops.len()) {
+                k =>
+                    let op = pc.ops[k];
+                    if(cc and { is_cell(m, op) }) { mark_cell_bad(pc, op) };
+                    if(cld) {
+                        let s = strip_ncast(m, op);
+                        if(valid_nd(m, s) and { is_mem(&nd_at(m, s), MEM_LOAD) }
+                            and { is_cell(m, nd_at(m, s).a) }) {
+                            let _ = set_nf(&mut pc.nf, nd_at(m, s).a, NF_SRET_BAD)
+                        }
+                    }
+            }
+        };
+        if(nd.kind == NK_GAMMA or { nd.kind == NK_THETA }) {
+            let (sv_fl, sv_lp, is_th) = (pc.st_fl, pc.cur_loop, nd.kind == NK_THETA);
+            if(own) {
+                if(is_th) {
+                    mark_sp_nf(m, b, ALL64, &mut pc.nf, NF_UF | NF_ALIASED);
+                    pc.cur_loop = nid
+                }
+            } else {
+                pc.st_fl = (sv_fl & 19u8)
+                    | (if(is_th or { se }) { 4u8 } else { 0u8 })
+                    | (if(is_th) { 48u8 } else { 0u8 })
+            };
+            let cs = child_regs(m, &nd);
+            for(0..cs.len()) { k => if(perceus_reg(pc, m, cs[k])) { chg = true } };
+            pc.st_fl = sv_fl; pc.cur_loop = sv_lp;
+            if(not(own) and { is_th }) {
+                let sp = m.spans[b as usize];
+                for(0..(sp.len as usize)) { k => add_esc(pc, sp_arg(m, sp, k), &mut chg) }
+            };
+            return(chg, @transfer_node)
+        };
+        if(own and { nd.kind == NK_CONST } and { nd.sub == 3u8 } and { nd.imm >= 0 }
+            and { (nd.imm as usize) < pc.ff.len() }) {
+            pc.ff[nd.imm as usize] = pc.ff[nd.imm as usize] | FF_ADDR_TAKEN
+        } else if(nd.kind == NK_PRIM) {
+            if(own) {
+                if((nd.sub == OP_CAST and { nd.flags != 0u16 }) or { nd.sub <= 1u8 and { se } }) {
+                    let _ = set_nf(&mut pc.nf, a, NF_UF);
+                    let _ = set_nf(&mut pc.nf, b, NF_UF)
+                }
+            } else if(se and { is_ncast(&nd) or { nd.sub <= 1u8 } or { nd.sub == OP_BELOW } }) {
+                add_esc(pc, a, &mut chg);
+                if(nd.sub <= 1u8) { add_esc(pc, b, &mut chg) }
+            }
+        } else if(nd.kind == NK_CONSTRUCT) {
+            let cfi = if(own and { nd.flags != 0u16 }) { -1 } else { clo_env_fn(m, &nd) };
+            if(own) {
+                mark_sp_nf(m, a, ALL64, &mut pc.nf, NF_ALIASED);
+                let cf = if(cfi >= 0 or { has_nf(&pc.nf, nid, NF_ESC | NF_UF) }) { NF_UF }
+                else { NF_CTOR_USED };
+                let _ = ctor_nf(m, &nd, pc, 0, (cf, 0u16, 0))
+            } else {
+                let ce = cfi >= 0 and { (cfi as usize) < pc.p_esc.len() }
+                    and { bit_set(pc.p_esc[cfi as usize] | pc.p_elem_esc[cfi as usize], 0) };
+                if((se or { ce })
+                    and { ctor_nf(m, &nd, pc, not(se) as usize, (NF_ESC, NF_ELEM_ESC, 0)) }) {
+                    chg = true
+                }
+            }
+        } else if(nd.kind == NK_EXTRACT and { valid_nd(m, a) }) {
+            let sn = nd_at(m, a);
+            if(own) {
+                if((nd.sub as usize) < 64 and { not(is_enum_ty(m, sn.ty)) or { is_tup_ty(m, nd.ty) } }) {
+                    let (bt, ai) = (1u64 << (nd.sub as u64), a as usize);
+                    if((pc.ext_seen[ai] & bt) != 0u64) { pc.ext_dup[ai] = pc.ext_dup[ai] | bt }
+                    else { pc.ext_seen[ai] = pc.ext_seen[ai] | bt }
+                }
+            } else if(se and {
+                sn.kind == NK_CONSTRUCT or { sn.kind == NK_GAMMA }
+                    or {
+                        not(is_call(&sn))
+                            and { nd.ty >= VT_PTR or { nd.ty == VT_I64 } or { nd.ty == VT_U64 } }
+                    }
+            }) {
+                add_cp(m, pc, a, &mut chg)
+            }
+        } else if(is_call(&nd)) {
+            let sp = m.spans[b as usize];
+            if(own) {
+                mark_sp_nf(m, b, call_esc(&nd, &pc.p_esc, false), &mut pc.nf, NF_ALIASED | NF_TUP_CAND);
+                if(is_dcall(m, &nd) and { m.fns[a as usize].name.as_str() == "rv_eff_push" }) {
+                    let ok = sp.len >= 2u32 and { is_c0(m, sp_arg(m, sp, 0)) };
+                    let hfn = if(ok) { eff_cfn(m, sp_arg(m, sp, 1)) } else { RN_NONE };
+                    let hr = if(hfn != RN_NONE) { m.fns[hfn as usize].root_reg } else { RN_NONE };
+                    let ek = if(ok) { nd_at(m, sp_arg(m, sp, 0)).imm } else { -1i64 };
+                    pc.eff_pushes.push((ek, if(valid_reg(m, hr)) { hr } else { RN_NONE }))
+                }
+            } else {
+                let dir = (nd.sub == 0u8 or { nd.sub == 2u8 }) and { (a as usize) < pc.p_esc.len() };
+                let msk = call_esc(&nd, &pc.p_esc, true);
+                let emsk = if(dir) { pc.p_elem_esc[a as usize] } else { 0u64 };
+                for(0..(sp.len as usize)) {
+                    k =>
+                        let ak = sp_arg(m, sp, k);
+                        if(k >= 64 or { bit_set(msk, k) }) { add_esc(pc, ak, &mut chg) }
+                        else if(bit_set(emsk, k)) { add_cp(m, pc, ak, &mut chg) }
+                };
+                if(dir and { (pc.ff[a as usize] & FF_NO_ESC) != 0u8 }
+                    and { sret_m or { m.fns[a as usize].name.as_str() == "rv_abort_handle" } }) {
+                    let fnm = m.fns[a as usize].name.as_str();
+                    let pairs = if(fnm == "rv_defer_push") { [(0usize, 1usize), (99, 99)] }
+                    else if(fnm == "rv_eff_push") { [(1usize, 2usize), (99, 99)] }
+                    else { [(1usize, 2usize), (3, 4)] };
+                    for(0..2) {
+                        pi =>
+                            let (fk, ek) = pairs[pi];
+                            if(ek >= (sp.len as usize)) { continue(()) };
+                            let (fa, ea) = (sp_arg(m, sp, fk), sp_arg(m, sp, ek));
+                            let hfn = eff_cfn(m, fa);
+                            if(hfn != RN_NONE and { (hfn as usize) < pc.p_esc.len() }) {
+                                if(bit_set(pc.p_esc[hfn as usize], 0)) {
+                                    if(sret_m) { add_esc(pc, ea, &mut chg) }
+                                    else { add_cp(m, pc, ea, &mut chg) }
+                                } else if(bit_set(pc.p_elem_esc[hfn as usize], 0)) {
+                                    add_cp(m, pc, ea, &mut chg)
+                                }
+                            } else if(sret_m and { c0_val(m, fa, 1) != 0 }) {
+                                add_esc(pc, ea, &mut chg)
+                            }
+                    }
+                }
+            }
+        } else if(nd.kind == NK_JUMP) {
+            if(own) { let _ = set_nf(&mut pc.nf, a, NF_UF) }
+            else if(nd.sub == 0u8) {
+                if((pc.st_fl & 2u8) != 0u8) { add_cp(m, pc, a, &mut chg) }
+                else { add_esc(pc, a, &mut chg) }
+            }
+        } else if(nd.kind == NK_MEM) {
+            match(nd.sub as i64) {
+                0 =>
+                    if(own) {
+                        pc.cell_loop[nid as usize] = pc.cur_loop;
+                        if(valid_nd(m, a)) {
+                            if(pc.cell_of[a as usize] == RN_NONE) { pc.cell_of[a as usize] = nid }
+                            else { let _ = set_nf(&mut pc.nf, a, NF_UF) };
+                            let ity = nd_at(m, a).ty;
+                            if(is_enum_ty(m, ity) and { not(is_unit_enum(m, ity)) }) {
+                                pc.enum_cells.push((pc.cur_root, nid))
+                            }
+                        }
+                    } else if(se) { add_esc(pc, a, &mut chg) },
+                1 =>
+                    if(own) {
+                        if(pc.cur_loop != RN_NONE and { is_cell(m, a) }) {
+                            pc.cell_lp_uses.push((a, pc.cur_loop))
+                        }
+                    } else if(se and { valid_nd(m, a) }) {
+                        if(is_cell(m, a)) { add_esc(pc, a, &mut chg) }
+                        else if(nd.ty >= VT_PTR or { nd.ty == VT_I64 } or { nd.ty == VT_U64 }) {
+                            add_cp(m, pc, a, &mut chg)
+                        }
+                    },
+                2 =>
+                    let ic = is_cell(m, a);
+                    if(own) {
+                        if(ic) {
+                            pc.cell_stores.push((a, b));
+                            pc.cell_mut[a as usize] = true;
+                            if(pc.cur_loop != RN_NONE) { pc.cell_lp_uses.push((a, pc.cur_loop)) }
+                        };
+                        if(is_cell(m, b)) { mark_cell_bad(pc, b) };
+                        let bf = NF_UF | NF_TUP_CAND | (if(ic) { 0u16 } else { NF_ALIASED });
+                        let _ = set_nf(&mut pc.nf, b, bf);
+                        let _ = set_nf(&mut pc.nf, a, NF_CELL_MUT)
+                    } else if(not(sret_m and { ic } and { pc.cell_stk_ok[a as usize] }
+                        and { not(has_nf(&pc.nf, a, NF_ESC)) })
+                        and {
+                            (pc.st_fl & 16u8) != 0u8 or { not(ic) }
+                                or { has_nf(&pc.nf, a, NF_ESC) }
+                        }) {
+                        add_esc(pc, b, &mut chg)
+                    },
+                4 =>
+                    if(own) { let _ = set_nf(&mut pc.nf, a, NF_UF) }
+                    else if(not(sret_m)) {
+                        if(valid_nd(m, a) and { is_user_ty(m, nd_at(m, a).ty) }) {
+                            let ti = uti(nd_at(m, a).ty); pc.tf[ti] = pc.tf[ti] | TF_FREE
+                        };
+                        if(nd.flags == 2u16) { add_esc(pc, a, &mut chg) }
+                    } else if(nd.flags != 2u16 or { not(is_sret_free_elidable(m, pc, a)) }) {
+                        add_esc(pc, a, &mut chg)
+                    },
+                6 =>
+                    if(se) {
+                        if(own) { let _ = set_nf(&mut pc.nf, a, NF_UF) }
+                        else { add_esc(pc, a, &mut chg) }
+                    },
+                7 => if(not(own) and { se }) { add_cp(m, pc, a, &mut chg) },
+                _ =>
+                    if(own) {
+                        if(nd.sub == MEM_REUSE or { nd.sub == MEM_REALLOC }) {
+                            let _ = set_nf(&mut pc.nf, a, NF_UF);
+                            if(nd.sub == MEM_REUSE) { let _ = set_nf(&mut pc.nf, b, NF_UF) }
+                        }
+                    } else {
+                        add_esc(pc, a, &mut chg);
+                        add_esc(pc, b, &mut chg)
+                    }
+            }
+        };
+        chg
+    }
+}
+fn cell_fresh(
+    m: &RModule,
+    rg: (u32, u32),
+    pc: &PerceusCtx,
+    sa: Bool,
+    fk: FreshKind,
+    d: i64
+) -> Bool {
+    let (fr, cid, is_sr) = (rg.0, rg.1, fk is FreshKind::Sret);
+    if(if(is_sr) { pc.cell_mut[cid as usize] and { not(pc.cell_stk_ok[cid as usize]) } } else {
+        has_nf(&pc.nf, cid, NF_ALIASED | NF_CELL_BAD)
+    }) { return(false, @cell_fresh) };
+    for(0..(pc.cell_stores.len() + 1)) {
+        k =>
+            let v = if(k == 0) { nd_at(m, cid).a }
+            else if((not(is_sr) or { pc.cell_mut[cid as usize] })
+                and { pc.cell_stores[k - 1].0 == cid }) { pc.cell_stores[k - 1].1 }
+            else { RN_NONE };
+            if(v == RN_NONE) { continue(()) };
+            let ok = val_fresh(m, fr, v, pc, fk, d + (is_sr or { k > 0 }) as i64) > 0 and {
+                not(sa) or { valid_nd(m, v) and { nd_at(m, v).kind == NK_CONSTRUCT } and {
+                    let sp = m.spans[nd_at(m, v).a as usize];
+                    all_of(sp.len as usize) {
+                        j =>
+                            let a = sp_arg(m, sp, j);
+                            not(valid_nd(m, a) and { nd_at(m, a).ty >= VT_USER_BASE })
+                    }
+                } }
+            };
+            if(is_sr and { ok }) { return(true, @cell_fresh) };
+            if(not(is_sr) and { not(ok) }) { return(false, @cell_fresh) }
+    };
+    not(is_sr)
+}
+fn val_fresh(m: &RModule, fr: u32, nid0: u32, pc: &PerceusCtx, fk: FreshKind, d: i64) -> i64 {
+    let (is_sr, is_en, is_nn) = (
+        fk is FreshKind::Sret,
+        fk is FreshKind::EnumTup,
+        fk is FreshKind::BoxedNonNull
+    );
+    let nid = if(is_sr) { strip_ncast(m, nid0) } else { nid0 };
+    if(not(valid_nd(m, nid)) or { d > (if(is_sr) { 16 } else { 128 }) }) { return(0, @val_fresh) };
+    let nd = nd_at(m, nid);
+    if(nd.kind == NK_GAMMA) {
+        let (sp, mut st) = (m.spans[nd.b as usize], 0i64);
+        for(0..(sp.len as usize)) {
+            k =>
+                let ar = sp_arg(m, sp, k); if(not(valid_reg(m, ar))) { continue(()) };
+                if(is_sr) {
+                    if(val_fresh(m, fr, reg_res0(m, ar), pc, fk, d + 1) > 0) {
+                        return(1, @val_fresh)
+                    };
+                    continue(())
+                };
+                let ns = &reg_of(m, ar).nodes;
+                if(is_en or { ns.len() == 0 } or { nd_at(m, ns[ns.len() - 1]).kind != NK_JUMP }) {
+                    let c = acc_fresh(
+                        false,
+                        reg_rets_ok(m, (fr, ar), pc, fk, true, d + 1),
+                        &mut st
+                    );
+                    if(c >= 0) { return(c, @val_fresh) }
+                }
+        };
+        return(st, @val_fresh)
+    };
+    if(is_en) {
+        if(nd.kind == NK_CONSTRUCT and { is_enum_ty(m, nd.ty) }) {
+            let sp = m.spans[nd.a as usize]; if(sp.len == 0u32) { return(1, @val_fresh) };
+            let fv = sp_arg(m, sp, 0); if(not(valid_nd(m, fv))) { return(0, @val_fresh) };
+            let fnd = nd_at(m, fv); if(not(is_tup_ty(m, fnd.ty))) { return(1, @val_fresh) };
+            if(fnd.kind == NK_CONSTRUCT and { pc.use_cnt[fv as usize] == 1u32 }) {
+                return(2, @val_fresh)
+            }
+        };
+        return(0, @val_fresh)
+    };
+    if(not(is_sr) and { has_nf(&pc.nf, nid, NF_ALIASED) }) { return(0, @val_fresh) };
+    let fb = if(is_sr) { FF_SRET_FRESH } else if(is_nn) { FF_RET_NONNULL } else { FF_RET_BOX };
+    if(nd.kind == NK_CONSTRUCT and { (nd.flags & 1536u16) == 0u16 }
+        and { is_sr or { nd.flags <= 2u16 and { (nd.flags & 256u16) == 0u16 } } }) { 1 }
+    else if(not(is_nn) and { is_mem(&nd, MEM_CLONE) }
+        and { is_sr or { (nd.flags & 256u16) == 0u16 } }) { 1 }
+    else if(is_call(&nd) and { nd.sub == 0u8 or { is_sr and { nd.sub == 2u8 } } }
+        and { (nd.a as usize) < pc.ff.len() }
+        and {
+            (pc.ff[nd.a as usize] & fb) != 0u8
+                or { not(is_sr) and { m.fns[nd.a as usize].root_reg == fr } }
+        }) { 1 }
+    else if(not(is_sr) and { is_ncast(&nd) }) { val_fresh(m, fr, nd.a, pc, fk, d + 1) }
+    else if(is_mem(&nd, MEM_LOAD) and { is_cell(m, nd.a) } and { is_sr or { d < 6 } }) {
+        cell_fresh(m, (fr, nd.a), pc, false, fk, d + (not(is_sr) as i64)) as i64
+    } else { 0 }
+}
+fn reg_rets_ok(
+    m: &RModule,
+    rg: (u32, u32),
+    pc: &PerceusCtx,
+    fk: FreshKind,
+    chk: Bool,
+    d: i64
+) -> i64 {
+    let (fr, reg, is_sr) = (rg.0, rg.1, fk is FreshKind::Sret);
+    if(not(valid_reg(m, reg)) or { d > (if(is_sr) { 24 } else { 128 }) }) {
+        return(0, @reg_rets_ok)
+    };
+    let (r, mut nf, mut st, vd) = (
+        reg_of(m, reg),
+        false,
+        not(is_sr) as i64,
+        if(is_sr) { 0 } else { d + 1 }
+    );
+    if(is_sr and { chk } and { r.results.len() > 0 }
+        and { val_fresh(m, fr, r.results[0], pc, fk, 0) > 0 }) { return(1, @reg_rets_ok) };
+    for(0..r.nodes.len()) {
+        i =>
+            let nd = nd_at(m, r.nodes[i]);
+            if(nd.kind == NK_JUMP and { nd.sub == 0u8 }) {
+                let c = acc_fresh(is_sr, val_fresh(m, fr, nd.a, pc, fk, vd), &mut st);
+                if(c >= 0) { return(c, @reg_rets_ok) };
+                continue(())
+            };
+            let cs = child_regs(m, &nd);
+            for(0..cs.len()) {
+                ci =>
+                    let c = acc_fresh(
+                        is_sr,
+                        reg_rets_ok(m, (fr, cs[ci]), pc, fk, false, d + 1),
+                        &mut st
+                    );
+                    if(c >= 0) { return(c, @reg_rets_ok) }
+            };
+            if(not(is_sr) and { not(fk is FreshKind::EnumTup) } and { chk }
+                and { nd.kind == NK_THETA } and { valid_reg(m, nd.a) }) {
+                let br = reg_of(m, nd.a);
+                if(br.results.len() > 0 and { c0_val(m, br.results[0], 0) != 0 }
+                    and { not(reg_any(m, nd.a, 0, RegQuery::HasBrkJmp)) }) { nf = true }
+            }
+    };
+    if(is_sr or { not(chk) } or { nf }
+        or { r.nodes.len() > 0 and { nd_at(m, r.nodes[r.nodes.len() - 1]).kind == NK_JUMP } }) {
+        return(st, @reg_rets_ok)
+    };
+    let rv = if(r.results.len() > 0) { val_fresh(m, fr, r.results[0], pc, fk, d + 1) } else { 0 };
+    if(rv == 0) { 0 } else if(rv > st) { rv } else { st }
+}
+fn eff_call_ret_box(m: &RModule, nd: &RNode, pc: &PerceusCtx) -> Bool {
+    let sp = m.spans[nd.b as usize];
+    if((nd.a as usize) >= m.fns.len() or { not(m.tbl.is_enum(nd.ty)) } or { m.tbl.is_arr(nd.ty) }) {
+        return(false, @eff_call_ret_box)
+    };
+    let fnm = m.fns[nd.a as usize].name.as_str();
+    let dh = fnm.starts_with("eff_h_") and { sp.len == 6u32 } and { is_c0(m, sp_arg(m, sp, 5)) };
+    let dp = fnm == "rv_perform" and { sp.len >= 2u32 } and { is_c0(m, sp_arg(m, sp, 0)) }
+        and { is_c0(m, sp_arg(m, sp, 1)) };
+    if(not(dh or { dp })) { return(false, @eff_call_ret_box) };
+    let eid = if(dh) { -99i64 } else { nd_at(m, sp_arg(m, sp, 0)).imm };
+    let tag = if(dh) { nd_at(m, sp_arg(m, sp, 5)).imm } else {
+        eid * 256 + nd_at(m, sp_arg(m, sp, 1)).imm
+    };
+    let (n, mut found, mut ei) = (if(dh) { 1usize } else { pc.eff_pushes.len() }, false, 0usize);
+    while({ ei < n }) {
+        let (peid, hrid) = if(dh) { (eid, m.fns[nd.a as usize].root_reg) } else {
+            pc.eff_pushes[ei]
+        };
+        ei = ei + 1;
+        if(not(dh) and { peid < 0 or { peid == eid and { hrid == RN_NONE } } }) {
+            return(false, @eff_call_ret_box)
+        };
+        if(peid != eid or { not(valid_reg(m, hrid)) }) { continue(()) };
+        let hr = reg_of(m, hrid);
+        let ok = any_of(hr.nodes.len()) {
+            hi =>
+                let h = nd_at(m, hr.nodes[hi]);
+                h.kind == NK_GAMMA and { valid_nd(m, h.a) } and {
+                    let (cn, hs) = (nd_at(m, h.a), m.spans[h.b as usize]);
+                    let tv = if(is_c0(m, cn.a)) { nd_at(m, cn.a).imm }
+                    else if(is_c0(m, cn.b)) { nd_at(m, cn.b).imm } else { -1i64 };
+                    cn.kind == NK_PRIM and { cn.sub == OP_EQ } and { tv == tag }
+                        and { hs.len >= 2u32 }
+                        and {
+                            reg_rets_ok(m, (hrid, sp_arg(m, hs, 1)), pc, FreshKind::Boxed, true, 0)
+                                > 0
+                        }
+                }
+        };
+        if(not(ok)) { return(false, @eff_call_ret_box) }; found = true
+    };
+    found
+}
+fn insert_free_jumps(m: &mut RModule, reg: u32, tgt: u32, in_lp: Bool, allow_tl: Bool) {
+    if(not(valid_reg(m, reg))) { return((), @insert_free_jumps) };
+    let (old, ares, mut i) = (reg_of(m, reg).nodes.clone(), reg_res0(m, reg), 0usize);
+    let mut out = Vec::with_capacity(old.len() + 2);
+    while({ i < old.len() }) {
+        let (nid, nd, ci) = (old[i], nd_at(m, old[i]), i); i = i + 1;
+        let next_j = i < old.len() and { nd_at(m, old[i]).kind == NK_JUMP }
+            and { nd_at(m, old[i]).sub == 0u8 };
+        let is_j = nd.kind == NK_JUMP
+            and { not(ci > 0 and { nd_at(m, old[ci - 1]).kind == NK_TAIL }) }
+            and { nd.sub == 0u8 or { not(in_lp) } };
+        let is_t = allow_tl and { nd.kind == NK_TAIL } and { nd.sub == 0u8 } and { not(in_lp) }
+            and { i == old.len() or { next_j } } and { nid == ares }
+            and { not(node_uses_id(m, nid, tgt)) };
+        if(is_j or { is_t }) {
+            out.push(push_raw(m, NK_MEM, MEM_FREE, 2u16, VT_UNIT, tgt, nd.loc)); out.push(nid);
+            if(is_t and { not(next_j) }) {
+                out.push(push_raw(m, NK_JUMP, 0u8, 0u16, VT_NEVER, nid, nd.loc))
+            };
+            continue(())
+        };
+        let cs = child_regs(m, &nd);
+        for(0..cs.len()) {
+            k =>
+                insert_free_jumps(
+                    m,
+                    cs[k],
+                    tgt,
+                    in_lp or { nd.kind == NK_THETA },
+                    nd.kind == NK_GAMMA and { allow_tl } and { nid == ares } and { i == old.len() }
+                )
+        };
+        out.push(nid)
+    };
+    m.regions[reg as usize].nodes = out
+}
+fn push_i64_c(m: &mut RModule, v: i64, loc: u32) -> u32 {
+    let c = push_raw(m, NK_CONST, 0u8, 0u16, VT_I64, RN_NONE, loc); m.nodes[c as usize].imm = v; c
+}
+fn push_mem2(m: &mut RModule, sub: u8, fl: u16, ty: u32, a: u32, b: u32, loc: u32) -> u32 {
+    raw_push(m, RN_NONE, rn(NK_MEM, sub, fl, ty, a, b, RN_NONE, loc, 0i64))
+}
+fn emit_reuse_ctor(m: &mut RModule, cid: u32, dv: u32, out: &mut Vec<u32>) {
+    let cnd = nd_at(m, cid); let (nb, _, ht, sl) = construct_plan(m, &cnd); let lc = cnd.loc;
+    let sz_c = push_i64_c(m, nb, lc); out.push(sz_c);
+    m.nodes[cid as usize] = rn(NK_MEM, MEM_REUSE, 0u16, cnd.ty, sz_c, dv, cnd.st_in, lc, 0i64);
+    out.push(cid);
+    if(ht) {
+        let tc = push_i64_c(m, cnd.sub as i64, lc);
+        out.push(tc);
+        out.push(push_mem2(m, MEM_STORE, 0u16, VT_UNIT, cid, tc, lc))
+    };
+    for(0..sl.len()) {
+        si =>
+            let (off, wc, _, aid) = sl[si];
+            let tp = if(off == 0) { cid } else {
+                let oc = push_i64_c(m, off, lc);
+                let gp = push_mem2(m, MEM_GEP, 1u16, VT_PTR, cid, oc, lc);
+                out.push(oc); out.push(gp); gp
+            };
+            out.push(push_mem2(m, MEM_STORE, wc as u16, VT_UNIT, tp, aid, lc))
+    };
+    m.stats.fbip_reuses = m.stats.fbip_reuses + 1
+}
+fn is_fresh_extract(m: &RModule, nd: &RNode, pc: &PerceusCtx, skip_enum: Bool) -> Bool {
+    nd.kind == NK_EXTRACT and { valid_nd(m, nd.a) } and { (nd.a as usize) < pc.ext_dup.len() }
+        and { not(bit_set(pc.ext_dup[nd.a as usize], nd.sub as usize)) } and {
+        let s = nd_at(m, nd.a);
+        is_dcall(m, &s) and { bit_set(pc.ret_tup_fresh[s.a as usize], nd.sub as usize) }
+            and { not(skip_enum) or { not(is_enum_ty(m, s.ty)) } or { is_tup_ty(m, nd.ty) } }
+    }
+}
+fn exact_heap_size(m: &RModule, nid: u32, pc: &PerceusCtx) -> i64 {
+    let nd = nd_at(m, nid);
+    let ty = if(is_dcall(m, &nd) and { (pc.ff[nd.a as usize] & FF_RET_NONNULL) != 0u8 }
+        and { (pc.ff[nd.a as usize] & FF_FORCE_BOX) == 0u8 }) { m.fns[nd.a as usize].ret_ty }
+    else if(is_fresh_extract(m, &nd, pc, false)) { nd.ty } else { 0u32 };
+    if(ty >= 1000000u32 or { not(m.tbl.is_user(ty)) }) { return(0i64, @exact_heap_size) };
+    let td = m.tbl.td(ty);
+    if(td.is_repr_c or { td.niche_kind == 2u8 } or { td.rt_align > 8u32 }) { 0i64 } else {
+        sret_ty_layout(m, ty).0
+    }
+}
+fn plan_perceus_region(m: &mut RModule, reg: u32, root: Bool, sret_fn: Bool, pc: &PerceusCtx) {
+    if(not(valid_reg(m, reg))) { return((), @plan_perceus_region) };
+    let (orig, r0) = (reg_of(m, reg).nodes.clone(), reg_res0(m, reg));
+    for(0..orig.len()) {
+        i =>
+            let cs = child_regs(m, &nd_at(m, orig[i]));
+            for(0..cs.len()) { ci => plan_perceus_region(m, cs[ci], false, sret_fn, pc) }
+    };
+    let (mut actions, mut i): (Vec<ResourceAction>, usize) = (Vec::new(), 0usize);
+    while({ i < orig.len() }) {
+        let (nid, nd, ci) = (orig[i], nd_at(m, orig[i]), i); i = i + 1;
+        if(is_mem(&nd, MEM_STORE) and { has_nf(&pc.nf, nd.a, NF_FRESH_CELL) } and {
+            not(any_of(ci) {
+                pi =>
+                    let p = nd_at(m, orig[pi]);
+                    is_mem(&p, MEM_LOAD) and { p.a == nd.a }
+                        and { uses_after(m, &orig, ci, orig[pi]) }
+            })
+        }) { actions.push(ResourceAction::DropBeforeStore(ci as u32, nd.a)) };
+        if(has_nf(&pc.nf, nid, NF_ESC | NF_UF) or { (nid as usize) >= pc.nf.len() }) {
+            continue(())
+        };
+        let dc = is_dcall(m, &nd);
+        let lr_ok = dc and { (pc.ff[nd.a as usize] & FF_LOAD_RET) != 0u8 }
+            and { is_tup_ty(m, nd.ty) } and {
+            nd.flags == 2u16
+                or {
+                    (pc.tf[uti(nd.ty)] & TF_TUP_SH) == 0u8
+                        and { nd.flags == 1u16 or { not(uses_after(m, &orig, ci, nid)) } }
+                }
+        };
+        let cf = (dc
+            and { (pc.ff[nd.a as usize] & FF_RET_BOX) != 0u8 or { eff_call_ret_box(m, &nd, pc) } })
+            or { is_fresh_extract(m, &nd, pc, true) } or { lr_ok };
+        let cid = pc.cell_of[nid as usize];
+        if(not(cf)
+            or {
+                cid != RN_NONE
+                    and {
+                        (cid as usize) >= pc.nf.len()
+                            or { has_nf(&pc.nf, cid, NF_ESC | NF_CELL_MUT | NF_UF) }
+                    }
+            }) { continue(()) };
+        let mut lu = if(has_nf(&pc.nf, nid, NF_CTOR_USED) and { orig.len() > 0 }) { orig.len() - 1 }
+        else { ci };
+        let mut als = Vec::from_array([nid]); if(cid != RN_NONE) { als.push(cid) };
+        for(i..orig.len()) {
+            j =>
+                let (jid, jnd) = (orig[j], nd_at(m, orig[j]));
+                if(is_pderiv(&jnd)
+                    and { any_of(als.len()) { ai => jnd.a == als[ai] or { jnd.b == als[ai] } } }) {
+                    als.push(jid)
+                };
+                if(j > lu and { any_of(als.len()) { ai => node_uses_id(m, jid, als[ai]) } }) {
+                    lu = j
+                }
+        };
+        let ur = valid_nd(m, r0) and { nd_at(m, r0).ty == VT_UNIT };
+        for(i..(lu + 1)) {
+            j =>
+                let jnd = nd_at(m, orig[j]);
+                if(jnd.kind == NK_GAMMA or { jnd.kind == NK_THETA }) {
+                    let g_tl = jnd.kind == NK_GAMMA and { root } and { j + 1 == orig.len() }
+                        and { orig[j] == r0 or { ur } };
+                    let cs = child_regs(m, &jnd);
+                    for(0..cs.len()) {
+                        k => insert_free_jumps(m, cs[k], nid, jnd.kind == NK_THETA, g_tl)
+                    }
+                }
+        };
+        let (dsz, mut paired, mut k) = (exact_heap_size(m, nid, pc), false, lu + 1);
+        if(dsz >= 8 and { not(has_nf(&pc.nf, nid, NF_CTOR_USED)) }) {
+            while({ k < orig.len() }) {
+                let (kid, knd) = (orig[k], nd_at(m, orig[k]));
+                if(knd.kind == NK_CONSTRUCT and { (knd.flags & 1792u16) == 0u16 }
+                    and { not(sret_fn and { kid == r0 }) }
+                    and {
+                        not(any_of(actions.len()) {
+                            ai => actions[ai] is ResourceAction::ReuseToken(_, rc) and { rc == kid }
+                        })
+                    }) {
+                    let (nb, al, _, sl) = construct_plan(m, &knd);
+                    if(nb == dsz and { al <= 8 }
+                        and { all_of(sl.len()) { si => sl[si].2 == 0 and { sl[si].1 < 7u8 } } }) {
+                        paired = true; actions.push(ResourceAction::ReuseToken(nid, kid)); break(())
+                    }
+                };
+                if(knd.kind == NK_GAMMA or { knd.kind == NK_THETA } or { knd.kind == NK_JUMP }
+                    or { is_call(&knd) } or { is_mem(&knd, MEM_FREE) }
+                    or { is_mem(&knd, MEM_REALLOC) }) { break(()) };
+                k = k + 1
+            }
+        };
+        if(not(paired)) { actions.push(ResourceAction::DropAfter(lu as u32, nid)) }
+    };
+    if(actions.len() == 0) { return((), @plan_perceus_region) };
+    let mut out = Vec::with_capacity(orig.len() + actions.len() * 4);
+    for(0..orig.len()) {
+        k =>
+            let (cur_id, mut did_reuse) = (orig[k], false);
+            for(0..actions.len()) { ai => match(actions[ai]) {
+                ResourceAction::DropBeforeStore(si, cid) if(si as usize) == k =>
+                    let lc = nd_at(m, cur_id).loc;
+                    let ld = push_raw(m, NK_MEM, MEM_LOAD, 0u16, VT_PTR, cid, lc);
+                    out.push(ld); out.push(push_raw(m, NK_MEM, MEM_FREE, 2u16, VT_UNIT, ld, lc)),
+                ResourceAction::ReuseToken(dv, cid) if cid == cur_id =>
+                    emit_reuse_ctor(m, cid, dv, &mut out);
+                    did_reuse = true,
+                _ => ()
+            } };
+            if(not(did_reuse)) { out.push(cur_id) };
+            for(0..actions.len()) { ai => if(actions[ai] is ResourceAction::DropAfter(lu, dv)
+                and { (lu as usize) == k }) {
+                out.push(push_raw(m, NK_MEM, MEM_FREE, 2u16, VT_UNIT, dv, nd_at(m, dv).loc))
+            } }
+    };
+    m.regions[reg as usize].nodes = out
+}
+
+const NE_EXT: &'static str = "|glo_intr_memmove|glo_intr_memcmp|glo_intr_memset|glo_intr_memcpy|memcmp|strlen|write|read|free|glo3_free|sigaltstack|sigaction|pthread_getattr_np|pthread_attr_getstack|pthread_attr_destroy|glo3_panic_code|glo3_panic_oob|glo3_panic_at|glo3_wrong_msg|glo_abi_panic|glo_abi_panic_at|glo_abi_panic_code|glo_abi_panic_oob|glo_alloc_arena_push|glo_alloc_arena_pop|glo_alloc_bump_push|glo_alloc_bump_pop|glo_alloc_tracking_push|glo_alloc_tracking_pop|glo_alloc_system_push|glo_alloc_system_pop|glo_intr_black_box_bytes|glo_alloc_push_hook|glo3_call_adapt|";
+
+fn run_esc_fixpoint(m: &RModule, reach: &Vec<Bool>, pc: &mut PerceusCtx) {
+    let nfns = m.fns.len(); pc.p_esc = Vec::with_capacity(nfns); pc.p_elem_esc = Vec::filled(nfns, 0u64);
+    for(0..nfns) { fi =>
+        let (f, fnm) = (&m.fns[fi], m.fns[fi].name.as_str());
+        let ne = (f.root_reg != RN_NONE and { not(f.is_extern) })
+            or { f.is_extern and { NE_EXT.contains((String::from("|") + fnm + "|").as_str()) } };
+        pc.p_esc.push(if(ne) { 0u64 } else { ALL64 });
+        if(fnm == "rv_eff_push" or { fnm == "rv_defer_push" } or { fnm == "rv_abort_handle" }) { pc.ff[fi] = pc.ff[fi] | FF_NO_ESC }
+    };
+    pc.mode = 0u8; pc.reach = copy_bools(reach);
+    if(solve_rvsdg(m, pc, 256)) { for(0..nfns) { fi => pc.p_esc[fi] = ALL64 }; let _ = solve_rvsdg(m, pc, 1) }
+}
+fn is_sret_eligible(m: &RModule, fi: usize, ff: &Vec<u8>) -> Bool {
+    let f = &m.fns[fi];
+    f.root_reg != RN_NONE and { not(f.is_extern) } and { f.export_kind == 0u8 }
+        and { (fi as u32) != m.main_fn } and { f.name.as_str() != "user_main" }
+        and { (ff[fi] & FF_ADDR_TAKEN) == 0u8 }
+}
+fn finish_sret_plan(m: &RModule, reach: &Vec<Bool>, mut pc: PerceusCtx) -> SretPlan {
+    let (nfns, nn) = (m.fns.len(), m.nodes.len());
+    for(0..pc.nf.len()) { i => pc.nf[i] = pc.nf[i] & NF_SRET_BAD };
+    while({ pc.nf.len() < nn }) { pc.nf.push(0u16) };
+    while({ pc.cell_mut.len() < nn }) { pc.cell_mut.push(false) };
+    pc.cell_stk_ok = Vec::filled(nn, false);
+    let (mut fn_sz, mut fn_al) = (Vec::filled(nfns, 0i64), Vec::filled(nfns, 8i64));
+    for(0..nfns) { fi =>
+        pc.ff[fi] = pc.ff[fi] & (255u8 ^ FF_SRET_FRESH);
+        if(reach[fi] and { is_sret_eligible(m, fi, &pc.ff) } and { not(reg_any(m, m.fns[fi].root_reg, 0, RegQuery::HasReuse)) }) {
+            let (sz, al) = sret_ty_layout(m, m.fns[fi].ret_ty); fn_sz[fi] = sz; fn_al[fi] = al
+        }
+    };
+    pc.fn_sz = fn_sz;
+    for(0..nn) {
+        ni =>
+            if(is_mem(&m.nodes[ni], MEM_CELL) and { pc.cell_mut[ni] }
+                and { (pc.nf[ni] & NF_SRET_BAD) == 0u16 } and { cell_vals_cand(m, &pc, ni) }) {
+                pc.cell_stk_ok[ni] = true
+            }
+    };
+    pc.mode = 3u8; let _ = solve_rvsdg(m, &mut pc, 24);
+    for(0..nfns) { fi => if(pc.fn_sz[fi] > 0 and { (pc.ff[fi] & FF_SRET_FRESH) == 0u8 }) { pc.fn_sz[fi] = 0i64 } };
+    for(0..nn) { ni => if(pc.cell_stk_ok[ni] and { not(cell_vals_cand(m, &pc, ni)) }) { pc.cell_stk_ok[ni] = false } };
+    run_esc_fixpoint(m, reach, &mut pc);
+    for(0..nn) {
+        ni =>
+            if(pc.cell_stk_ok[ni]) {
+                let cid = ni as u32;
+                let ok = (pc.nf[ni] & NF_ESC) == 0u16
+                    and { (pc.nf[m.nodes[ni].a as usize] & NF_ESC) == 0u16 }
+                    and {
+                        all_of(pc.cell_stores.len()) {
+                            k =>
+                                pc.cell_stores[k].0 != cid
+                                    or { (pc.nf[pc.cell_stores[k].1 as usize] & NF_ESC) == 0u16 }
+                        }
+                    };
+                if(not(ok)) {
+                    pc.cell_stk_ok[ni] = false;
+                    let _ = set_nf(&mut pc.nf, m.nodes[ni].a, NF_ESC);
+                    for(0..pc.cell_stores.len()) {
+                        k =>
+                            if(pc.cell_stores[k].0 == cid) {
+                                let _ = set_nf(&mut pc.nf, pc.cell_stores[k].1, NF_ESC)
+                            }
+                    }
+                }
+            }
+    };
+    let mut nd_stk = Vec::filled(nn, false);
+    for(0..nn) { ni => if((pc.nf[ni] & NF_ESC) == 0u16 and { is_sret_cand_direct(m, &pc.fn_sz, ni as u32) }) { nd_stk[ni] = true } };
+    SretPlan { fn_sz: pc.fn_sz, fn_al: fn_al, nd_stk: nd_stk, cell_mut: pc.cell_mut, cell_stk_ok: pc.cell_stk_ok }
+}
+fn pc_new(m: &RModule) -> PerceusCtx {
+    let (nfns, nn) = (m.fns.len(), m.nodes.len());
+    PerceusCtx {
+        nf: Vec::filled(nn, 0u16),
+        cell_of: Vec::filled(nn, RN_NONE),
+        use_cnt: Vec::filled(nn, 0u32),
+        ext_seen: Vec::filled(nn, 0u64),
+        ext_dup: Vec::filled(nn, 0u64),
+        p_esc: Vec::with_capacity(nfns),
+        p_elem_esc: Vec::filled(nfns, 0u64), ret_tup_fresh: Vec::filled(nfns, 0u64),
+        ff: Vec::filled(nfns, 0u8), tf: Vec::filled(m.tbl.defs.len(), 0u8), eff_pushes: Vec::new(),
+        enum_cells: Vec::new(), cell_stores: Vec::new(), cur_root: RN_NONE, fn_sz: Vec::new(),
+        cell_mut: Vec::filled(nn, false),
+        cell_stk_ok: Vec::new(),
+        cell_loop: Vec::filled(nn, RN_NONE),
+        mode: 0u8,
+        st_fl: 0u8,
+        cur_loop: RN_NONE,
+        ops: Vec::new(),
+        cell_lp_uses: Vec::new(),
+        reach: Vec::new()
+    }
+}
+
+// Unified Escape, Stack-Promotion, Ownership, Perceus Auto-Free, Live FBIP & Sret Engine (ONE PerceusCtx!).
+fn run_perceus_pass(m: &mut RModule, live: &Vec<Bool>) {
+    let (nfns, nn, mut pc) = (m.fns.len(), m.nodes.len(), pc_new(m));
+    run_esc_fixpoint(m, &Vec::new(), &mut pc);
+    for(0..live.len()) {
+        ni =>
+            if(not(live[ni])) { continue(()) };
+            let (nd, esc) = (m.nodes[ni], (pc.nf[ni] & NF_ESC) != 0u16);
+            if(nd.kind == NK_CONSTRUCT and { nd.flags == 0u16 } and { nd.b == 0u32 }
+                and { is_unit_enum(m, nd.ty) } and { (pc.tf[uti(nd.ty)] & TF_FREE) == 0u8 }) {
+                m.nodes[ni].flags = m.nodes[ni].flags | 512u16
+            } else if(esc and { nd.kind == NK_CONSTRUCT } and { clo_env_fn(m, &nd) >= 0 }) {
+                let sp = m.spans[nd.a as usize];
+                let has_nz = sp.len > 1u32 and {
+                    any_of((sp.len as usize) - 1) {
+                        k =>
+                            let a = sp_arg(m, sp, k + 1);
+                            not(is_c0(m, a) and { nd_at(m, a).imm == 0 })
+                    }
+                };
+                if(not(has_nz)) { m.nodes[ni].flags = m.nodes[ni].flags | 1024u16 }
+            } else if(not(esc)
+                and {
+                    is_sret_cand_direct(m, &pc.fn_sz, ni as u32)
+                        or { nd.kind == NK_CONST and { nd.sub == 2u8 } }
+                }) {
+                m.nodes[ni].flags = m.nodes[ni].flags | 256u16;
+                m.stats.stack_promos = m.stats.stack_promos + 1
+            }
+    };
+    pc.mode = 1u8; let _ = solve_rvsdg(m, &mut pc, 1);
+    pc.ext_seen = Vec::new(); pc.cell_loop = Vec::new();
+    let mut pchg = true;
+    while({ pchg }) {
+        pchg = false;
+        for(0..nn) {
+            ni =>
+                let (nd, fl, pd) = (m.nodes[ni], pc.nf[ni], is_pderiv(&m.nodes[ni]));
+                if(is_mem(&nd, MEM_STORE) and { has_nf(&pc.nf, nd.a, NF_ALIASED) }
+                    and { set_nf(&mut pc.nf, nd.b, NF_ALIASED) }) {
+                    pchg = true
+                };
+                if((fl & NF_ALIASED) != 0u16
+                    and { pd or { is_mem(&nd, MEM_LOAD) } or { is_mem(&nd, MEM_CELL) } }
+                    and {
+                        set_nf(&mut pc.nf, nd.a, NF_ALIASED)
+                            or { nd.kind == NK_PRIM and { set_nf(&mut pc.nf, nd.b, NF_ALIASED) } }
+                    }) {
+                    pchg = true
+                };
+                if((fl & NF_UF) != 0u16 and { pd }
+                    and { set_nf(&mut pc.nf, nd.a, NF_UF) or { set_nf(&mut pc.nf, nd.b, NF_UF) } }) {
+                    pchg = true
+                }
+        }
+    };
+    for(0..nfns) { fi =>
+        let f = &m.fns[fi];
+        if(f.root_reg != RN_NONE and { not(f.is_extern) } and { f.ret_ty != VT_UNIT } and { f.ret_ty != VT_NEVER }) {
+            pc.ff[fi] = pc.ff[fi] | FF_RET_BOX | FF_RET_NONNULL
+        }
+    };
+    pc.mode = 2u8;
+    if(solve_rvsdg(m, &mut pc, 32)) { for(0..nfns) { fi => pc.ff[fi] = pc.ff[fi] & (255u8 ^ (FF_RET_BOX | FF_RET_NONNULL)) } };
+    for(0..pc.enum_cells.len()) { ei =>
+        let (fr, cid) = pc.enum_cells[ei]; let vs = &m.tbl.td(nd_at(m, nd_at(m, cid).a).ty).variants;
+        let sa = any_of(vs.len()) { vk => any_of(vs[vk].1.len()) { fk => vs[vk].1[fk] >= VT_USER_BASE } };
+        if(cell_fresh(m, (fr, cid), &pc, sa, FreshKind::Boxed, 0)) { let _ = set_nf(&mut pc.nf, cid, NF_FRESH_CELL) }
+    };
+    for(0..nfns) { fi =>
+        let rt = m.fns[fi].root_reg; if(rt == RN_NONE or { (pc.ff[fi] & FF_RET_BOX) == 0u8 }) { continue(()) };
+        if(is_enum_ty(m, m.fns[fi].ret_ty)) {
+            if(reg_rets_ok(m, (rt, rt), &pc, FreshKind::EnumTup, true, 0) == 2) { pc.ret_tup_fresh[fi] = 1u64 }
+        } else if(not(reg_any(m, rt, 0, RegQuery::HasRetJmp))) {
+            let rv = reg_res0(m, rt);
+            if(valid_nd(m, rv) and { nd_at(m, rv).kind == NK_CONSTRUCT } and { is_tup_ty(m, nd_at(m, rv).ty) }) {
+                let (sp, mut fm) = (m.spans[nd_at(m, rv).a as usize], 0u64);
+                for(0..(sp.len as usize)) {
+                    k =>
+                        let fv = sp_arg(m, sp, k);
+                        if(k >= 64 or { not(valid_nd(m, fv)) } or { pc.use_cnt[fv as usize] != 1u32 }) {
+                            continue(())
+                        };
+                        let fnd = nd_at(m, fv);
+                        let is_st = fnd.kind == NK_CONSTRUCT and { fnd.flags == 1u16 }
+                            and { is_user_ty(m, fnd.ty) }
+                            and {
+                                let td = m.tbl.td(fnd.ty);
+                                not(td.is_enum) and { td.niche_kind != 2u8 }
+                                    and { td.name.as_str() != "_tup" }
+                            };
+                        if(is_st or {
+                            is_call(&fnd) and { fnd.flags == 2u16 } and { is_tup_ty(m, fnd.ty) }
+                        }) {
+                            fm = fm | (1u64 << (k as u64))
+                        }
+                };
+                pc.ret_tup_fresh[fi] = fm
+            }
+        }
+    };
+    for(0..4) {
+        _ =>
+            for(0..nfns) {
+                fi =>
+                    let rt = m.fns[fi].root_reg;
+                    let rv = if(valid_reg(m, rt)) { reg_res0(m, rt) } else { RN_NONE };
+                    if(not(valid_nd(m, rv))) { continue(()) };
+                    let (rnd, dc) = (nd_at(m, rv), is_dcall(m, &nd_at(m, rv)));
+                    if(pc.ret_tup_fresh[fi] == 0u64 and { dc }
+                        and { pc.ret_tup_fresh[rnd.a as usize] != 0u64 }
+                        and { not(reg_any(m, rt, 0, RegQuery::HasRetJmp)) }) {
+                        pc.ret_tup_fresh[fi] = pc.ret_tup_fresh[rnd.a as usize]
+                    };
+                    if((pc.ff[fi] & (FF_LOAD_RET | FF_RET_BOX)) == 0u8
+                        and { not(m.fns[fi].is_extern) }
+                        and {
+                            is_mem(&rnd, MEM_LOAD)
+                                or { dc and { (pc.ff[rnd.a as usize] & FF_LOAD_RET) != 0u8 } }
+                        }) {
+                        pc.ff[fi] = pc.ff[fi] | FF_LOAD_RET
+                    }
+            }
+    };
+    for(0..nn) {
+        ni =>
+            if((pc.nf[ni] & NF_TUP_CAND) != 0u16 and { is_tup_ty(m, m.nodes[ni].ty) }
+                and { m.nodes[ni].kind != NK_CONSTRUCT or { pc.use_cnt[ni] > 1u32 } }) {
+                let ti = uti(m.nodes[ni].ty); pc.tf[ti] = pc.tf[ti] | TF_TUP_SH
+            }
+    };
+    for(0..nfns) {
+        fi =>
+            let rt = m.fns[fi].root_reg;
+            if(rt != RN_NONE) {
+                let sr = is_sret_eligible(m, fi, &pc.ff)
+                    and { sret_ty_layout(m, m.fns[fi].ret_ty).0 > 0 };
+                plan_perceus_region(m, rt, true, sr, &pc)
+            }
+    };
+    pc.cell_of = Vec::new(); pc.use_cnt = Vec::new(); pc.ext_dup = Vec::new(); pc.eff_pushes = Vec::new(); pc.enum_cells = Vec::new();
+    pc.ret_tup_fresh = Vec::new(); pc.tf = Vec::new(); pc.ops = Vec::new(); pc.cell_lp_uses = Vec::new();
+    let reach = collect_reachable(m).0;
+    m.sret = finish_sret_plan(m, &reach, pc)
+}
+
+pub fn resolve_cand(m: &RModule, cell_mut: &Vec<Bool>, id0: u32) -> u32 {
+    let (mut id, mut st) = (id0, 0usize);
+    while({ st < 16 and { valid_nd(m, id) } }) {
+        let nd = nd_at(m, id);
+        if(is_ncast(&nd)) { id = nd.a; st = st + 1 }
+        else if(is_mem(&nd, MEM_LOAD) and { is_cell(m, nd.a) }
+            and { (nd.a as usize) < cell_mut.len() } and { not(cell_mut[nd.a as usize]) }) {
+            id = nd_at(m, nd.a).a; st = st + 1
+        } else { break(()) }
+    };
+    id
+}
+pub fn strip_ncast(m: &RModule, id0: u32) -> u32 { resolve_cand(m, &Vec::new(), id0) }
+
+fn sret_ty_layout(m: &RModule, ty: u32) -> (i64, i64) {
+    if(ty == VT_STR or { (m.tbl.comp_raw(ty) & 128u8) != 0u8 }) {
+        return((16i64, 8i64), @sret_ty_layout)
+    };
+    if(ty >= 1000000u32 or { not(m.tbl.is_user(ty)) }) { return((0i64, 8i64), @sret_ty_layout) };
+    let td = m.tbl.td(ty);
+    if(td.is_enum) {
+        let ok = not(is_unit_enum(m, ty))
+            and { all_of(td.variants.len()) { vi => td.variants[vi].1.len() <= 1 } };
+        return((if(ok) { 16i64 } else { 0i64 }, 8i64), @sret_ty_layout)
+    };
+    if(td.name.as_str() == "_tup") {
+        let nf = td.fields.len() as i64;
+        return(
+            (if(nf >= 1 and { (nf + 1) * 8 <= 128 }) { (nf + 1) * 8 } else { 0i64 }, 8i64),
+            @sret_ty_layout
+        )
+    };
+    let ok = if(td.niche_kind == 2u8) { td.niche_tag < ARR_GP_BIT } else { td.fields.len() > 0 };
+    if(ok and { td.rt_size > 0u32 } and { td.rt_size <= 128u32 }) {
+        (
+            if(td.rt_size < 8u32) { 8i64 } else { td.rt_size as i64 },
+            if(td.rt_align >= 16u32) { 16i64 } else { 8i64 }
+        )
+    } else { (0i64, 8i64) }
+}
+fn is_sret_cand_direct(m: &RModule, fn_sz: &Vec<i64>, id: u32) -> Bool {
+    if(not(valid_nd(m, id))) { return(false, @is_sret_cand_direct) };
+    let a = nd_at(m, id);
+    match(a.kind as i64) {
+        3 =>
+            (a.flags & 255u16) <= 2u16 and { (a.flags & 1536u16) == 0u16 }
+                and { construct_plan(m, &a).0 <= 4096 },
+        6 | 7 =>
+            (a.sub == 0u8 or { a.sub == 2u8 }) and { (a.a as usize) < fn_sz.len() }
+                and { fn_sz[a.a as usize] > 0 },
+        10 if(a.sub == MEM_CLONE) =>
+            is_c0(m, a.b) and { nd_at(m, a.b).imm > 0 } and { nd_at(m, a.b).imm <= 4096 },
+        10 if(a.sub == MEM_ALLOC) =>
+            (a.flags & 255u16) == 2u16 and { is_c0(m, a.a) } and { nd_at(m, a.a).imm > 0 }
+                and { nd_at(m, a.a).imm <= 65536 },
+        _ => false
+    }
+}
+fn is_sret_free_elidable(m: &RModule, pc: &PerceusCtx, id0: u32) -> Bool {
+    if(is_sret_cand_direct(m, &pc.fn_sz, resolve_cand(m, &pc.cell_mut, id0))) {
+        return(true, @is_sret_free_elidable)
+    };
+    let s = strip_ncast(m, id0);
+    valid_nd(m, s) and { is_mem(&nd_at(m, s), MEM_LOAD) } and { is_cell(m, nd_at(m, s).a) }
+        and { pc.cell_stk_ok[nd_at(m, s).a as usize] }
+}
+fn cell_vals_cand(m: &RModule, pc: &PerceusCtx, ni: usize) -> Bool {
+    is_sret_cand_direct(m, &pc.fn_sz, m.nodes[ni].a) and {
+        all_of(pc.cell_stores.len()) {
+            k =>
+                pc.cell_stores[k].0 != (ni as u32)
+                    or { is_sret_cand_direct(m, &pc.fn_sz, pc.cell_stores[k].1) }
+        }
+    }
+}
+pub fn analyze_native_sret(m: &RModule, reach: &Vec<Bool>) -> SretPlan {
+    if(m.sret.fn_sz.len() == m.fns.len() and { m.sret.nd_stk.len() == m.nodes.len() }) {
+        let s = &m.sret;
+        SretPlan {
+            fn_sz: s.fn_sz.clone(),
+            fn_al: s.fn_al.clone(),
+            nd_stk: copy_bools(&s.nd_stk),
+            cell_mut: copy_bools(&s.cell_mut),
+            cell_stk_ok: copy_bools(&s.cell_stk_ok)
+        }
+    } else {
+        let mut pc = pc_new(m);
+        pc.mode = 1u8;
+        let _ = solve_rvsdg(m, &mut pc, 1);
+        finish_sret_plan(m, reach, pc)
+    }
+}
+
+const PERF_UNK: u64 = 9223372036854775808u64;
+const HAS_PUSH: u64 = 4611686018427387904u64;
+const EFF_OK: &'static str = "|malloc|calloc|realloc|glo3_alloc|glo3_alloc_zeroed|glo3_realloc|glo3_realloc_unset|printf|puts|putchar|fflush|exit|_exit|abort|_setjmp|longjmp|sin|cos|sqrt|sqrtf|pow|exp|log|floor|ceil|fabs|wasm_trap|glo3_flush|glo3_char|glo3_line|glo3_stderr_write|";
+struct EffCtx { pub rk: Vec<u8>, pub fp: Vec<u64>, pub sp: Vec<(u32, i64, u32, u32)> }
+fn eff_cfn(m: &RModule, id: u32) -> u32 {
+    if(valid_nd(m, id) and { nd_at(m, id).kind == NK_CONST } and { nd_at(m, id).sub == 3u8 }
+        and { nd_at(m, id).imm >= 0 } and { (nd_at(m, id).imm as usize) < m.fns.len() }) {
+        nd_at(m, id).imm as u32
+    } else { RN_NONE }
+}
+fn eff_msp(m: &mut RModule, sp_id: u32, mp: &Vec<(u32, u32)>) -> u32 {
+    let sp = m.spans[sp_id as usize]; let mut vs = Vec::with_capacity(sp.len as usize);
+    for(0..(sp.len as usize)) { k => vs.push(remap_id(mp, sp_arg(m, sp, k))) }; rmod_span(m, &vs)
+}
+fn eff_scan(m: &RModule, reg: u32, lo: usize, hi: usize, ec: &EffCtx, d: i64) -> u64 {
+    if(not(valid_reg(m, reg)) or { d > 24 }) { return(PERF_UNK, @eff_scan) };
+    let (r, mut pm) = (reg_of(m, reg), 0u64);
+    let end = if(hi < r.nodes.len()) { hi } else { r.nodes.len() };
+    for(lo..end) {
+        i =>
+            let nd = nd_at(m, r.nodes[i]);
+            if(is_call(&nd)) {
+                let (a, sp) = (nd.a, m.spans[nd.b as usize]);
+                let rk = if(nd.sub != 1u8 and { (a as usize) < ec.rk.len() }) { ec.rk[a as usize] }
+                else { 4u8 };
+                pm = pm | match(rk as i64) {
+                    1 =>
+                        let (e, h) = (sp_arg(m, sp, 0), eff_cfn(m, sp_arg(m, sp, 1)));
+                        HAS_PUSH
+                            | (if(is_c0(m, e) and { nd_at(m, e).imm >= 0 }
+                                and { nd_at(m, e).imm < 62 } and { h != RN_NONE }) {
+                                ec.fp[h as usize]
+                            } else { PERF_UNK }),
+                    2 =>
+                        let e = sp_arg(m, sp, 0);
+                        let ei = if(is_c0(m, e)) { nd_at(m, e).imm } else { 99 };
+                        if(ei >= 0 and { ei < 62 }) { 1u64 << (ei as u64) }
+                        else if(ei == -2) { 0u64 } else { PERF_UNK },
+                    3 => 0u64, 4 => PERF_UNK,
+                    _ => if((a as usize) < ec.fp.len()) { ec.fp[a as usize] } else { 0u64 }
+                }
+            } else {
+                let cs = child_regs(m, &nd);
+                for(0..cs.len()) { k => pm = pm | eff_scan(m, cs[k], 0, 999999, ec, d + 1) }
+            }
+    };
+    pm
+}
+impl Lattice for EffCtx {
+    fn direction(_st: &EffCtx) -> Direction { Direction::Forward }
+    fn step_fn(st: &mut EffCtx, m: &RModule, fi: usize) -> Bool {
+        if(m.fns[fi].is_extern or { st.rk[fi] != 0u8 }) { return(false, @step_fn) };
+        let pm = eff_scan(m, m.fns[fi].root_reg, 0, 999999, st, 0) & (ALL64 ^ HAS_PUSH);
+        if(pm != st.fp[fi]) { st.fp[fi] = pm; true } else { false }
+    }
+    fn transfer_node(_st: &mut EffCtx, _m: &RModule, _nid: u32) -> Bool { false }
+}
+fn cp_nd(n: RNode) -> RNode { rn(n.kind, n.sub, n.flags, n.ty, n.a, n.b, n.st_in, n.loc, n.imm) }
+fn eff_clone(
+    m: &mut RModule,
+    src: u32,
+    dst: u32,
+    mp: &mut Vec<(u32, u32)>,
+    d: i64,
+    demote_tail: Bool
+) {
+    if(not(valid_reg(m, src)) or { d > 24 }) { return((), @eff_clone) };
+    let ns = reg_of(m, src).nodes.clone();
+    for(0..ns.len()) {
+        i =>
+            let (oid, mut c) = (ns[i], cp_nd(nd_at(m, ns[i]))); c.st_in = remap_id(mp, c.st_in);
+            if(demote_tail and { c.kind == NK_TAIL }) { c.kind = NK_CALL };
+            match(c.kind as i64) {
+                2 | 10 => c.a = remap_id(mp, c.a); c.b = remap_id(mp, c.b),
+                3 => c.a = eff_msp(m, c.a, mp), 4 | 15 => c.a = remap_id(mp, c.a),
+                6 | 7 => if(c.sub == 1u8) { c.a = remap_id(mp, c.a) }; c.b = eff_msp(m, c.b, mp),
+                8 =>
+                    let (sp, mut ar) = (m.spans[c.b as usize], Vec::new());
+                    for(0..(sp.len as usize)) {
+                        k =>
+                            let r = rmod_region(m, RN_NONE);
+                            eff_clone(m, sp_arg(m, sp, k), r, mp, d + 1, demote_tail);
+                            ar.push(r)
+                    };
+                    c.a = remap_id(mp, c.a); c.b = rmod_span(m, &ar),
+                9 =>
+                    let (nr, bps) = (rmod_region(m, RN_NONE), reg_of(m, c.a).params.clone());
+                    c.b = eff_msp(m, c.b, mp);
+                    for(0..bps.len()) {
+                        k => mp.push((bps[k], raw_push(m, nr, cp_nd(nd_at(m, bps[k])))))
+                    };
+                    eff_clone(m, c.a, nr, mp, d + 1, demote_tail); c.a = nr,
+                _ => ()
+            };
+            mp.push((oid, raw_push(m, dst, c)))
+    };
+    let rs = reg_of(m, src).results.clone();
+    for(0..rs.len()) { k => m.regions[dst as usize].results.push(remap_id(mp, rs[k])) }
+}
+fn eff_lkp(stk: &Vec<(u32, i64, u32, u32)>, fp: &Vec<u64>, eid: i64) -> (u32, u32) {
+    let mut i = stk.len();
+    while({ i > 0 }) {
+        i = i - 1; let (_, se, sh, senv) = stk[i]; if(se < 0) { break(()) };
+        if(se == eid) {
+            return(
+                if(sh != RN_NONE and { fp[sh as usize] == 0u64 }) { (sh, senv) } else {
+                    (RN_NONE, RN_NONE)
+                },
+                @eff_lkp
+            )
+        }
+    };
+    (RN_NONE, RN_NONE)
+}
+fn eff_spec(m: &mut RModule, ec: &mut EffCtx, orig: u32, eid: i64, hfn: u32) -> u32 {
+    for(0..ec.sp.len()) {
+        k =>
+            if(ec.sp[k].0 == orig and { ec.sp[k].1 == eid } and { ec.sp[k].2 == hfn }) {
+                return(ec.sp[k].3, @eff_spec)
+            }
+    };
+    let (ort, np) = (m.fns[orig as usize].root_reg, m.fns[orig as usize].param_tys.len());
+    if(ort == RN_NONE or { ec.sp.len() >= 128 } or { np >= 63 }
+        or { reg_of(m, ort).nodes.len() > 80 }) { return(RN_NONE, @eff_spec) };
+    let (nfi, nrg, mut ptys) = (
+        m.fns.len() as u32,
+        rmod_region(m, RN_NONE),
+        m.fns[orig as usize].param_tys.clone()
+    );
+    ptys.push(VT_PTR); let f0 = &m.fns[orig as usize];
+    m.fns.push(FnMeta {
+        name: String::from("eff_s_") + (nfi as i64).to_string().as_str(),
+        root_reg: nrg,
+        param_tys: ptys,
+        ret_ty: f0.ret_ty, eff_mask: 0u64, inline_hint: f0.inline_hint, export_kind: 0u8,
+        is_extern: false, is_unsafe: false, hash: 0, line: f0.line, base_sym: f0.base_sym
+    });
+    let (ps, mut mp, mut stp) = (reg_of(m, ort).params.clone(), Vec::new(), RN_NONE);
+    for(0..ps.len()) {
+        k =>
+            let p = nd_at(m, ps[k]);
+            if(p.sub == 255u8) { stp = ps[k] } else { mp.push((ps[k], raw_push(m, nrg, p))) }
+    };
+    let ep = mk_nd(m, nrg, NK_PARAM, np as u8, 0u32, 0u32, RN_NONE, VT_PTR, 0u32);
+    if(stp != RN_NONE) { mp.push((stp, raw_push(m, nrg, nd_at(m, stp)))) };
+    eff_clone(m, ort, nrg, &mut mp, 0, false);
+    ec.sp.push((orig, eid, hfn, nfi)); ec.rk.push(0u8);
+    ec.fp.push(ec.fp[orig as usize] & (ALL64 ^ (1u64 << (eid as u64))));
+    let mut ss = Vec::from_array([(RN_NONE, eid, hfn, ep)]); eff_rw(m, nrg, ec, &mut ss, 0); nfi
+}
+fn eff_rw(m: &mut RModule, reg: u32, ec: &mut EffCtx, stk: &mut Vec<(u32, i64, u32, u32)>, d: i64) {
+    if(not(valid_reg(m, reg)) or { d > 24 }) { return((), @eff_rw) };
+    let (orig, mut fm) = (reg_of(m, reg).nodes.clone(), RN_NONE);
+    for(0..orig.len()) {
+        i =>
+            let (nid, nd) = (orig[i], nd_at(m, orig[i]));
+            if(not(is_dcall(m, &nd))) {
+                let cs = child_regs(m, &nd);
+                for(0..cs.len()) {
+                    k => let mut c2 = stk.clone(); eff_rw(m, cs[k], ec, &mut c2, d + 1)
+                };
+                continue(())
+            };
+            let (rk, sp) = (ec.rk[nd.a as usize], m.spans[nd.b as usize]);
+            match(rk as i64) {
+                3 =>
+                    let a0 = sp_arg(m, sp, 0);
+                    if(is_c0(m, a0) and { nd_at(m, a0).imm < 0 }) { fm = nid } else {
+                        let mut k = 0usize;
+                        while({ k < stk.len() and { stk[k].0 != a0 } }) { k = k + 1 };
+                        stk.truncate(if(k < stk.len()) { k } else { 0 })
+                    },
+                1 =>
+                    let e = sp_arg(m, sp, 0);
+                    let ok = is_c0(m, e) and { nd_at(m, e).imm >= 0 } and { nd_at(m, e).imm < 62 };
+                    stk.push(if(ok) {
+                        (fm, nd_at(m, e).imm, eff_cfn(m, sp_arg(m, sp, 1)), sp_arg(m, sp, 2))
+                    } else { (fm, -1, RN_NONE, RN_NONE) }),
+                2 =>
+                    let (ea, oa) = (sp_arg(m, sp, 0), sp_arg(m, sp, 1));
+                    let (hfn, henv) = if(is_c0(m, ea) and { is_c0(m, oa) }
+                        and { nd_at(m, ea).imm >= 0 } and { nd_at(m, ea).imm < 62 }) {
+                        eff_lkp(stk, &ec.fp, nd_at(m, ea).imm)
+                    } else { (RN_NONE, RN_NONE) };
+                    if(hfn != RN_NONE) {
+                        let tc = push_i64_c(m, (nd_at(m, ea).imm << 8) | nd_at(m, oa).imm, nd.loc);
+                        splice_before(m, reg, nid, &Vec::from_array([tc]));
+                        let mut na = Vec::from_array([henv]);
+                        for(2..6) { k => na.push(sp_arg(m, sp, k)) };
+                        na.push(tc);
+                        m.nodes[nid as usize].a = hfn; m.nodes[nid as usize].b = rmod_span(m, &na)
+                    },
+                0 if stk.len() > 0 =>
+                    let (mut cur, mut av, mut j) = (nd.a, Vec::new(), stk.len());
+                    push_span_args(m, nd.b, &mut av);
+                    while({
+                        j > 0 and { (cur as usize) < ec.fp.len() }
+                            and { m.fns[cur as usize].root_reg != RN_NONE }
+                            and { av.len() == m.fns[cur as usize].param_tys.len() }
+                    }) {
+                        j = j - 1; let se = stk[j].1; if(se < 0) { break(()) };
+                        if((ec.fp[cur as usize] & (1u64 << (se as u64))) != 0u64) {
+                            let (hfn, henv) = eff_lkp(stk, &ec.fp, se);
+                            let nf = if(hfn != RN_NONE) { eff_spec(m, ec, cur, se, hfn) }
+                            else { RN_NONE };
+                            if(nf != RN_NONE) { cur = nf; av.push(henv) }
+                        }
+                    };
+                    if(cur != nd.a) {
+                        m.nodes[nid as usize].a = cur;
+                        m.nodes[nid as usize].b = rmod_span(m, &av)
+                    },
+                _ => ()
+            }
+    }
+}
+fn eff_elim(m: &mut RModule, reg: u32, ec: &EffCtx, d: i64) {
+    if(not(valid_reg(m, reg)) or { d > 24 }) { return((), @eff_elim) };
+    let (nr, mut ms): (usize, Vec<(u32, usize)>) = (reg_of(m, reg).nodes.len(), Vec::new());
+    for(0..nr) { i =>
+        let (nid, nd) = (reg_of(m, reg).nodes[i], nd_at(m, reg_of(m, reg).nodes[i]));
+        let cs = child_regs(m, &nd); for(0..cs.len()) { k => eff_elim(m, cs[k], ec, d + 1) };
+        if(not(is_dcall(m, &nd) and { ec.rk[nd.a as usize] == 3u8 })) { continue(()) };
+        let a0 = sp_arg(m, m.spans[nd.b as usize], 0);
+        if(is_c0(m, a0) and { nd_at(m, a0).imm < 0 }) { ms.push((nid, i)); continue(()) };
+        if(ms.len() == 0 or { ms[ms.len() - 1].0 != a0 }) { continue(()) };
+        let (fm, f0) = ms.pop() else { continue(()) };
+        for((f0 + 1)..i) { pi =>
+            let (pid, pnd) = (reg_of(m, reg).nodes[pi], nd_at(m, reg_of(m, reg).nodes[pi]));
+            if(is_dcall(m, &pnd) and { ec.rk[pnd.a as usize] == 1u8 }) {
+                let ea = sp_arg(m, m.spans[pnd.b as usize], 0);
+                let ei = if(is_c0(m, ea)) { nd_at(m, ea).imm } else { -1 };
+                if(ei >= 0 and { ei < 62 } and { not(uses_after(m, &reg_of(m, reg).nodes, pi, pid)) }
+                    and { pid != reg_res0(m, reg) }
+                    and { (eff_scan(m, reg, pi + 1, i, ec, 0) & ((1u64 << (ei as u64)) | PERF_UNK)) == 0u64 }) {
+                    rewrite_nd(m, pid, NK_CONST, 0u8, RN_NONE)
+                }
+            }
+        };
+        if((eff_scan(m, reg, f0 + 1, i, ec, 0) & HAS_PUSH) == 0u64
+            and { not(any_of(i - f0 - 1) { k => node_uses_id(m, reg_of(m, reg).nodes[f0 + 1 + k], fm) }) }
+            and { not(uses_after(m, &reg_of(m, reg).nodes, i, fm)) } and { fm != reg_res0(m, reg) }) {
+            rewrite_nd(m, fm, NK_CONST, 0u8, RN_NONE); rewrite_nd(m, nid, NK_CONST, 0u8, RN_NONE)
+        }
+    }
+}
+fn opt_effects(m: &mut RModule) {
+    let (nf0, mut hp, mut hr, mut rk) = (m.fns.len(), false, false, Vec::filled(m.fns.len(), 0u8));
+    for(0..nf0) {
+        fi =>
+            let nm = m.fns[fi].name.as_str();
+            rk[fi] = match(nm) {
+                "rv_eff_push" => hp = true; 1u8,
+                "rv_perform" => hr = true; 2u8,
+                "rv_frame_unwind" => 3u8,
+                "rv_abort_handle" | "rv_fiber_handle" | "rv_defer_unwind" => 4u8,
+                _ => if(m.fns[fi].is_extern and { m.fns[fi].root_reg == RN_NONE }) {
+                    let k = String::from("|") + nm + "|";
+                    if(nm == "glo3_call_adapt"
+                        or {
+                            not(NE_EXT.contains(k.as_str()) or { EFF_OK.contains(k.as_str()) })
+                        }) { 4u8 } else { 0u8 }
+                } else { 0u8 }
+            }
+    };
+    if(not(hp and { hr })) { return((), @opt_effects) };
+    let mut ec = EffCtx { rk: rk, fp: Vec::filled(nf0, 0u64), sp: Vec::new() };
+    let _ = solve_rvsdg(m, &mut ec, 64);
+    for(0..nf0) {
+        fi =>
+            if(m.fns[fi].root_reg != RN_NONE and { ec.rk[fi] == 0u8 }) {
+                let mut s = Vec::new();
+                eff_rw(m, m.fns[fi].root_reg, &mut ec, &mut s, 0)
+            }
+    };
+    ec.fp = Vec::filled(m.fns.len(), 0u64); let _ = solve_rvsdg(m, &mut ec, 64);
+    for(0..m.fns.len()) {
+        fi =>
+            if(m.fns[fi].root_reg != RN_NONE and { ec.rk[fi] == 0u8 }) {
+                eff_elim(m, m.fns[fi].root_reg, &ec, 0)
+            }
+    }
+}
+
+pub fn optimize_module(m: &mut RModule, opt_level: i64) {
+    m.tbl.compute_layouts();
+    interner_clear_index(&mut m.strs);
+    m.gvn_k = Vec::new();
+    m.gvn_v = Vec::new();
+    if(opt_level <= 0) { return((), @optimize_module) };
+    opt_effects(m);
+    let (has_rw, nfns) = (m.rewrites.len() > 0, m.fns.len());
+    if(has_rw) { opt_egraph_module(m, true, false) };
+    let mut env = PartialEnv {
+        tag: Vec::filled(m.nodes.len(), 0i32),
+        ranges: Vec::new(),
+        iv_lt: Vec::new(),
+        cur_fn: 0u32,
+        opt_lvl: opt_level
+    };
+    for(0..2) { p => for(0..nfns) {
+        i =>
+            let fi = if(p == 0) { i } else { nfns - 1 - i };
+            if(m.fns[fi].root_reg != RN_NONE) {
+                env.cur_fn = fi as u32;
+                partial_eval_region(m, &mut env, m.fns[fi].root_reg, 0)
+            }
+    } };
+    env.tag = Vec::new(); env.ranges = Vec::new();
+    if(opt_level >= 2) { opt_egraph_module(m, has_rw, true) };
+    let mut dce = DceLattice { live: Vec::filled(m.nodes.len(), false), ops: Vec::new() };
+    let _ = solve_rvsdg(m, &mut dce, 1);
+    let live = dce.live;
+    for(0..nfns) { fi => sweep_reg(m, m.fns[fi].root_reg, &live) };
+    for(0..nfns) {
+        fi =>
+            let rt = m.fns[fi].root_reg;
+            if(rt != RN_NONE) { let mut zid = RN_NONE; prune_clo_reg(m, rt, rt, &mut zid, 0) }
+    };
+    run_perceus_pass(m, &live)
+}
+
+// ============================================================ 5. BYTE-ADDRESSED RVSDG VM (Comptime + --run)
+
+pub struct VmState {
+    pub heap: Vec<u8>, pub alloc_sz: Vec<(i64, i64)>, pub str_addrs: Vec<i64>,
+    pub steps: i64, pub depth: i64, pub jmp_kind: VmJmp, pub jmp_val: i64, pub err: String
+}
+pub fn vm_hex_dig(c: i64) -> i64 { let d = hex_dig(c); if(d < 16) { d } else { 0 } }
+pub fn push_hex2(out: &mut String, b: i64) {
+    let hex = "0123456789abcdef"; let (hi, lo) = ((b / 16) as usize, (b % 16) as usize);
+    out.push_str(hex.slice(hi, hi + 1)); out.push_str(hex.slice(lo, lo + 1))
+}
+pub fn quote_bytes(bs: &Vec<u8>) -> String {
+    let mut out = String::from("\"");
+    for(0..bs.len()) {
+        i =>
+            let b = bs[i] as i64;
+            match(b) {
+                34 => out.push_str("\\\""), 92 => out.push_str("\\\\"), 10 => out.push_str("\\n"),
+                13 => out.push_str("\\r"), 9 => out.push_str("\\t"),
+                _ =>
+                    if(b >= 32 and { b <= 126 }) { out.push(bs[i] as char) } else {
+                        out.push_str("\\x");
+                        push_hex2(&mut out, b)
+                    }
+            }
+    };
+    out.push_str("\""); out
+}
+pub fn vm_unquote_bytes(s: &str) -> Vec<u8> {
+    let (bs, mut out) = (s.as_bytes(), Vec::new()); let n = bs.len();
+    let (mut i, end) = if(n >= 3 and { bs[0] == 98u8 } and { bs[1] == 34u8 }
+        and { bs[n - 1] == 34u8 }) { (2usize, n - 1) }
+    else if(n >= 2 and { bs[0] == 34u8 } and { bs[n - 1] == 34u8 }) { (1usize, n - 1) }
+    else { (0usize, n) };
+    while({ i < end }) {
+        if(bs[i] != 92u8 or { i + 1 >= end }) { out.push(bs[i]); i = i + 1; continue(()) };
+        let c1 = bs[i + 1] as i64;
+        if(c1 == 120 and { i + 3 < end }) {
+            out.push((vm_hex_dig(bs[i + 2] as i64) * 16 + vm_hex_dig(bs[i + 3] as i64)) as u8);
+            i = i + 4
+        } else if(c1 == 117 and { i + 2 < end } and { bs[i + 2] == 123u8 }) {
+            let (mut cp, mut j) = (0i64, i + 3);
+            while({ j < end and { bs[j] != 125u8 } }) {
+                cp = cp * 16 + vm_hex_dig(bs[j] as i64);
+                j = j + 1
+            };
+            let (ne, pfx) = if(cp < 128) { (0, 0) }
+            else if(cp < 2048) { (1, 192) } else if(cp < 65536) { (2, 224) } else { (3, 240) };
+            out.push((pfx | int_shr(cp, ne * 6)) as u8);
+            let mut sh = ne * 6;
+            while({ sh > 0 }) { sh = sh - 6; out.push((128 | (int_shr(cp, sh) & 63)) as u8) };
+            i = if(j < end) { j + 1 } else { end }
+        } else {
+            out.push(match(c1) { 110 => 10u8, 116 => 9u8, 114 => 13u8, 48 => 0u8, _ => bs[i + 1] });
+            i = i + 2
+        }
+    };
+    out
+}
+fn vm_alloc(vm: &mut VmState, nb: i64) -> i64 {
+    let n = if(nb < 8) { 8usize } else { ((nb as usize) + 7) & (0usize - 8usize) };
+    let base = vm.heap.len() as i64; for(0..n) { _ => vm.heap.push(0u8) };
+    vm.alloc_sz.push((base, n as i64)); base
+}
+fn vm_copy(vm: &mut VmState, dst: usize, src: usize, n: usize) {
+    if(dst + n > vm.heap.len() or { src + n > vm.heap.len() }) { return((), @vm_copy) };
+    if(dst <= src) { for(0..n) { k => vm.heap[dst + k] = vm.heap[src + k] } }
+    else { let mut k = n; while({ k > 0 }) { k = k - 1; vm.heap[dst + k] = vm.heap[src + k] } }
+}
+fn vm_realloc(vm: &mut VmState, old_p: i64, nsz: i64) -> i64 {
+    let np = vm_alloc(vm, nsz);
+    if(old_p > 0 and { (old_p as usize) < vm.heap.len() }) {
+        let (mut osz, mut i) = (nsz, vm.alloc_sz.len());
+        while({ i > 0 }) {
+            i = i - 1;
+            if(vm.alloc_sz[i].0 == old_p) { osz = vm.alloc_sz[i].1; break(()) }
+        };
+        let cn = if(osz < nsz) { osz } else { nsz };
+        if(cn > 0) { vm_copy(vm, np as usize, old_p as usize, cn as usize) }
+    };
+    np
+}
+fn vm_wr(vm: &mut VmState, addr: i64, val: i64, wc: u8) {
+    let (nb, p) = (wcode_bytes(wc) as usize, addr as usize);
+    if(addr >= 0 and { p + nb <= vm.heap.len() }) {
+        for(0..nb) { k => vm.heap[p + k] = (int_shr(val, (k * 8) as i64) & 255) as u8 }
+    }
+}
+pub fn vm_rd(vm: &VmState, addr: i64, wc: u8) -> i64 {
+    let (nb, p) = (wcode_bytes(wc) as usize, addr as usize);
+    if(addr < 0 or { p + nb > vm.heap.len() }) { return(0, @vm_rd) };
+    let mut acc = 0i64;
+    for(0..nb) { k => acc = acc | int_shl(vm.heap[p + k] as i64, (k * 8) as i64) };
+    cast_mask_i64(acc, wc as u16)
+}
+fn vm_intern_str(m: &RModule, vm: &mut VmState, si: usize) -> i64 {
+    if(si >= m.strs.items.len()) { return(0, @vm_intern_str) };
+    if(si < vm.str_addrs.len() and { vm.str_addrs[si] != 0 }) {
+        return(vm.str_addrs[si], @vm_intern_str)
+    };
+    let bs = vm_unquote_bytes(m.strs.items[si].as_str());
+    let d = vm_alloc(vm, (bs.len() as i64) + 1);
+    for(0..bs.len()) { k => vm.heap[(d as usize) + k] = bs[k] };
+    let sp = vm_alloc(vm, 16); vm_wr(vm, sp, d, 0u8); vm_wr(vm, sp + 8, bs.len() as i64, 0u8);
+    if(si < vm.str_addrs.len()) { vm.str_addrs[si] = sp }; sp
+}
+fn vm_extern(fnm: &str, av: &Vec<i64>, vm: &mut VmState) -> i64 {
+    let (n, a0) = (av.len(), if(av.len() >= 1) { av[0] } else { 0 });
+    let (a1, a2) = (if(n >= 2) { av[1] } else { 0 }, if(n >= 3) { av[2] } else { 0 });
+    match(fnm) {
+        "glo_intr_memmove" | "glo_intr_memcpy" if a2 > 0 =>
+            vm_copy(vm, a0 as usize, a1 as usize, a2 as usize);
+            0,
+        "glo_intr_memset" if a2 > 0 =>
+            let (d, cnt) = (a0 as usize, a2 as usize);
+            if(d + cnt <= vm.heap.len()) { for(0..cnt) { k => vm.heap[d + k] = (a1 & 255) as u8 } };
+            0,
+        "glo_intr_memcmp" | "memcmp" if n >= 3 =>
+            let (p, q, cnt, mut r) = (a0 as usize, a1 as usize, a2 as usize, 0i64);
+            if(p + cnt <= vm.heap.len() and { q + cnt <= vm.heap.len() }) {
+                for(0..cnt) { k => if(vm.heap[p + k] != vm.heap[q + k]) {
+                    r = if(vm.heap[p + k] < vm.heap[q + k]) { -1 } else { 1 }; break(())
+                } }
+            };
+            r,
+        "glo_alloc_sys_alloc" | "malloc" | "calloc" =>
+            vm_alloc(
+                vm,
+                if(fnm == "calloc" and { n >= 2 }) { a0 * a1 } else if(n >= 1) { a0 } else { 8 }
+            ),
+        "glo_alloc_sys_realloc" | "realloc" if n >= 2 => vm_realloc(vm, a0, a1),
+        _ =>
+            if(fnm.contains("panic")) {
+                let dz = (fnm == "glo3_panic_code" or { fnm == "glo_abi_panic_code" })
+                    and { a0 >= 1 } and { a0 <= 3 };
+                vm.err = String::from(if(dz) { "comptime division by zero" }
+                else { "comptime panic" })
+            };
+            0
+    }
+}
+fn vv(vals: &Vec<i64>, id: u32) -> i64 {
+    if(id != RN_NONE and { (id as usize) < vals.len() }) { vals[id as usize] } else { 0 }
+}
+fn vm_sp_vals(m: &RModule, vs: &Vec<i64>, sp_id: u32, lead: Option<i64>) -> Vec<i64> {
+    let (sp, mut av) = (m.spans[sp_id as usize], Vec::new());
+    if(lead) { x => av.push(x) };
+    for(0..(sp.len as usize)) { k => av.push(vv(vs, sp_arg(m, sp, k))) }; av
+}
+
+// One universal RVSDG evaluator speaking `effect EvalEmit` (EvalVM Backend #8 + TextDump Backend #9).
+pub fn eval_region(
+    m: &RModule,
+    reg: u32,
+    vs: &mut Vec<i64>,
+    pv: &Vec<i64>,
+    d: i64
+) -> i64 / {EvalEmit} {
+    if(not(valid_reg(m, reg)) or { d > 128 }) { return(0, @eval_region) };
+    let (r, emp) = (reg_of(m, reg), Vec::new());
+    for(0..r.params.len()) {
+        i =>
+            let (p, ps) = (r.params[i], nd_at(m, r.params[i]).sub as usize);
+            if((p as usize) < vs.len()) { vs[p as usize] = if(ps < pv.len()) { pv[ps] } else { 0 } }
+    };
+    for(0..r.nodes.len()) {
+        i =>
+            if(emit_ctrl(RN_NONE, 0u8, 0) == 0) {
+                return(emit_ctrl(RN_NONE, 5u8, 0), @eval_region)
+            };
+            let (nid, nd) = (r.nodes[i], nd_at(m, r.nodes[i]));
+            let (va, vb) = (vv(vs, nd.a), vv(vs, nd.b));
+            let res = if(is_call(&nd)) {
+                let tg = emit_ctrl(nid, 4u8, va);
+                if(tg >= 0) {
+                    let av = vm_sp_vals(m, vs, nd.b, if((tg & 1) != 0) { Some(va) } else { None });
+                    let sv = vs.clone();
+                    let rv = eval_region(m, m.fns[(tg / 2) as usize].root_reg, vs, &av, d + 1);
+                    *vs = sv; emit_ctrl(nid, 6u8, rv)
+                } else { emit_node(nid, va, vb) }
+            } else if(nd.kind == NK_GAMMA) {
+                let (sp, sel) = (m.spans[nd.b as usize], emit_ctrl(nid, 1u8, va));
+                if(sel < 0) {
+                    for(0..(sp.len as usize)) {
+                        k => let _ = eval_region(m, sp_arg(m, sp, k), vs, &emp, d + 1); ()
+                    };
+                    0
+                }
+                else if((sel as u32) < sp.len) {
+                    eval_region(m, sp_arg(m, sp, sel as usize), vs, &emp, d + 1)
+                } else { 0 }
+            } else if(nd.kind == NK_THETA) {
+                if(emit_ctrl(nid, 2u8, 0) < 0) { let _ = eval_region(m, nd.a, vs, &emp, d + 1); 0 }
+                else {
+                    let (mut cur, mut go, mut tr) = (vm_sp_vals(m, vs, nd.b, None), true, 0i64);
+                    while({ go }) {
+                        let _ = eval_region(m, nd.a, vs, &cur, d + 1);
+                        let st = emit_ctrl(nid, 3u8, 0);
+                        if(st < 0) { return(emit_ctrl(RN_NONE, 5u8, 0), @eval_region) };
+                        if(st == 0) { break(()) };
+                        let (br, mut nxt) = (reg_of(m, nd.a), Vec::new());
+                        for(1..br.results.len()) { k => nxt.push(vv(vs, br.results[k])) };
+                        if(nxt.len() > 0) { tr = nxt[0] }; cur = nxt;
+                        go = br.results.len() > 0 and { vv(vs, br.results[0]) != 0 }
+                    };
+                    tr
+                }
+            } else { emit_node(nid, va, vb) };
+            if((nid as usize) < vs.len()) { vs[nid as usize] = res }
+    };
+    if(r.results.len() > 0) { vv(vs, r.results[0]) } else { 0 }
+}
+fn vm_call_info(m: &RModule, vm: &VmState, nd: &RNode, va: i64) -> (usize, Bool) {
+    if(nd.sub == 0u8 or { nd.sub == 2u8 }) { (nd.a as usize, false) }
+    else if(nd.sub != 1u8) { (999999usize, false) }
+    else if(va >= 4096 and { vm_rd(vm, va, 0u8) == 4849368957816119122 }) {
+        (vm_rd(vm, va + 8, 0u8) as usize, true)
+    }
+    else if(va >= 0 and { (va as usize) < m.fns.len() }) { (va as usize, false) }
+    else { (vm_rd(vm, va, 0u8) as usize, false) }
+}
+fn vm_eval_node(m: &RModule, vm: &mut VmState, vs: &Vec<i64>, nid: u32, va: i64, vb: i64) -> i64 {
+    let nd = nd_at(m, nid);
+    if(is_call(&nd)) {
+        let (fi, ce) = vm_call_info(m, vm, &nd, va);
+        if(fi >= m.fns.len()) { return(0, @vm_eval_node) };
+        return(
+            vm_extern(
+                m.fns[fi].name.as_str(),
+                &vm_sp_vals(m, vs, nd.b, if(ce) { Some(va) } else { None }),
+                vm
+            ),
+            @vm_eval_node
+        )
+    };
+    match(nd.kind as i64) {
+        1 =>
+            if(nd.sub == 2u8 and { nd.imm >= 0 }) { vm_intern_str(m, vm, nd.imm as usize) }
+            else { nd.imm },
+        2 => if(vb == 0 and { match(nd.sub as i64) { 3 | 4 | 34 | 35 => true, _ => false } }) {
+            vm.err = String::from("comptime division by zero"); 0
+        } else { eval_prim_op(nd.sub, va, vb, nd.flags) else { 0 } },
+        3 =>
+            let (nb, _, ht, sl) = construct_plan(m, &nd); let base = vm_alloc(vm, nb);
+            if(ht) { vm_wr(vm, base, nd.sub as i64, 0u8) };
+            for(0..sl.len()) {
+                k =>
+                    let ((off, wc, cs, sid), fv) = (sl[k], vv(vs, sl[k].3)); let _ = sid;
+                    if(cs > 0) { vm_copy(vm, (base + off) as usize, fv as usize, cs as usize) }
+                    else { vm_wr(vm, base + off, fv, wc) }
+            };
+            base,
+        4 => let (off, wc) = extract_off_wc(&nd); vm_rd(vm, va + off, wc),
+        10 => match(nd.sub as i64) {
+            0 => let a = vm_alloc(vm, 8); vm_wr(vm, a, va, 0u8); a,
+            1 => vm_rd(vm, va, nd.flags as u8), 2 => vm_wr(vm, va, vb, nd.flags as u8); 0,
+            3 => vm_alloc(vm, if(nd.a != RN_NONE) { va } else { 8 }),
+            5 =>
+                if(nd.flags == 0u16 and { nd.a != RN_NONE } and { va > 0 }) {
+                    for(0..(va as usize)) { bi => vm_wr(vm, vb + (bi as i64), 0, 2u8) }
+                };
+                vb,
+            6 => va + vb * (if(nd.flags == 1u16) { 1 } else { 8 }),
+            7 =>
+                let nb = if(nd.b != RN_NONE) { vb } else { 8 };
+                if(va == 0) { 0 } else {
+                    let d = vm_alloc(vm, nb);
+                    if(nb > 0) { vm_copy(vm, d as usize, va as usize, nb as usize) };
+                    d
+                },
+            10 => vm_realloc(vm, va, if(nd.b != RN_NONE) { vb } else { 8 }), _ => 0
+        },
+        15 if nd.sub <= 1u8 or { nd.sub == 3u8 } =>
+            vm.jmp_kind = match(nd.sub as i64) {
+                0 => VmJmp::Return,
+                1 => VmJmp::Break,
+                _ => VmJmp::Continue
+            };
+            vm.jmp_val = if(nd.sub == 0u8) { va } else { 0 }; vm.jmp_val,
+        _ => 0
+    }
+}
+
+// Backend #8: EvalVM handler (byte-addressed bump heap).
+pub fn eval_fn_full(m: &RModule, fn_idx: u32, args: &Vec<i64>) -> (i64, VmState) {
+    let mut vm = VmState {
+        heap: Vec::filled(4096, 0u8),
+        alloc_sz: Vec::new(),
+        str_addrs: Vec::filled(m.strs.items.len() + 16, 0i64),
+        steps: 0, depth: 0, jmp_kind: VmJmp::None, jmp_val: 0i64, err: String::new()
+    };
+    let (mut vals, mut jfs): (Vec<i64>, Vec<(VmJmp, i64)>) = (
+        Vec::filled(m.nodes.len() + 16, 0i64),
+        Vec::new()
+    );
+    let res = handle({ eval_region(m, m.fns[fn_idx as usize].root_reg, &mut vals, args, 0) }) {
+        r => r, emit_node(nid, va, vb) => vm_eval_node(m, &mut vm, &vals, nid, va, vb),
+        emit_ctrl(nid, kind, val) => match(kind as i64) {
+            0 => if(vm.err.len() > 0 or { not(vm.jmp_kind is VmJmp::None) }) { 0 } else {
+                vm.steps = vm.steps + 1;
+                if(vm.steps > 2000000) {
+                    vm.err = String::from("comptime evaluation exceeded step limit");
+                    0
+                } else { 1 }
+            },
+            1 => select_gamma_arm(m.spans[nd_at(m, nid).b as usize].len, val, true) as i64,
+            3 => if(vm.err.len() > 0 or { vm.jmp_kind is VmJmp::Return }) { -1 }
+            else if(vm.jmp_kind is VmJmp::Break) { vm.jmp_kind = VmJmp::None; 0 }
+            else { if(vm.jmp_kind is VmJmp::Continue) { vm.jmp_kind = VmJmp::None }; 1 },
+            4 =>
+                let (fi, ce) = vm_call_info(m, &vm, &nd_at(m, nid), val);
+                if(fi >= m.fns.len() or { m.fns[fi].is_extern }
+                    or { m.fns[fi].root_reg == RN_NONE }) { -1 }
+                else if(vm.depth >= 128) {
+                    vm.err = String::from("comptime evaluation exceeded recursion depth limit");
+                    -1
+                }
+                else {
+                    jfs.push((vm.jmp_kind, vm.jmp_val));
+                    vm.jmp_kind = VmJmp::None;
+                    vm.jmp_val = 0;
+                    vm.depth = vm.depth + 1;
+                    (fi as i64) * 2 + (ce as i64)
+                },
+            5 => vm.jmp_val,
+            6 =>
+                vm.depth = vm.depth - 1;
+                let cr = if(vm.jmp_kind is VmJmp::Return) { vm.jmp_val } else { val };
+                if(jfs.pop()) { f => vm.jmp_kind = f.0; vm.jmp_val = f.1 }; cr,
+            _ => 1
+        }
+    };
+    (if(vm.jmp_kind is VmJmp::Return) { vm.jmp_val } else { res }, vm)
+}
+pub fn eval_fn(m: &RModule, fn_idx: u32, args: &Vec<i64>) -> (i64, Vec<i64>) {
+    (eval_fn_full(m, fn_idx, args).0, Vec::new())
+}
+
+// Backend #9: TextDump handler using `for_variants_of<IrOpLabel>` over unified `eval_region`.
+enum IrOpLabel { Const, Call, Gamma, Branch, Loop }
+impl Use<[0, *]> for IrOpLabel {}
+fn push_sym(out: &mut String, fnm: &str, core: Bool) {
+    if(not(core)) { out.push_str(fnm); return((), @push_sym) };
+    out.push_str("x");
+    let bs = fnm.as_bytes();
+    for(0..bs.len()) { i => push_hex2(out, bs[i] as i64) }
+}
+pub fn dump_ir_text(m: &RModule, is_core: Bool) -> String {
+    let mut ls: Vec<&str> = Vec::new(); for_variants_of<IrOpLabel>() { nm, _, _ => ls.push(nm) };
+    let (reach, mut out, mut nv, br) = (
+        collect_reachable(m).0,
+        String::new(),
+        Vec::new(),
+        if(is_core) { ls[2] } else { ls[3] }
+    );
+    for(0..m.fns.len()) { fi => if(reach[fi] and { m.fns[fi].root_reg != RN_NONE }) {
+        out.push_str("fn ");
+        push_sym(&mut out, m.fns[fi].name.as_str(), is_core);
+        out.push_str(" {\n");
+        let _ = handle({ eval_region(m, m.fns[fi].root_reg, &mut nv, &Vec::new(), 0) }) {
+            r => r,
+            emit_node(nid, _, _) =>
+                let nd = nd_at(m, nid);
+                if(nd.kind == NK_CONST and { nd.sub == 0u8 }) {
+                    out.push_str((String::from("  ") + ls[0] + " " + nd.imm.to_string().as_str()
+                        + "\n").as_str())
+                } else if(is_dcall(m, &nd)) {
+                    out.push_str((String::from("  ") + ls[1] + " ").as_str());
+                    push_sym(&mut out, m.fns[nd.a as usize].name.as_str(), is_core);
+                    out.push_str("\n")
+                };
+                0,
+            emit_ctrl(_, kind, _) => match(kind as i64) {
+                0 => 1, 1 => out.push_str((String::from("  ") + br + " ").as_str()); -1,
+                2 => out.push_str((String::from("  ") + ls[4] + "\n").as_str()); -1, _ => -1
+            }
+        };
+        out.push_str("}\n")
+    } };
+    out
+}

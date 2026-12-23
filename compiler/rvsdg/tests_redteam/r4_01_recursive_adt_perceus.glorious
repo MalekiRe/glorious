@@ -1,0 +1,88 @@
+// Round 4 - r4_01: Recursive heap ADTs + Perceus/FBIP stress
+// Builds, maps/transforms in place, deeply matches, and drops Box<Expr>, binary trees, and linked lists across many iterations.
+use std::boxed::{Box};
+
+enum List {
+    Nil,
+    Cons(i64, Box<List>),
+}
+
+fn list_push(head: List, v: i64) -> List {
+    List::Cons(v, Box::new(head))
+}
+
+fn list_sum(xs: &List) -> i64 {
+    match(xs) {
+        List::Nil => 0,
+        List::Cons(v, next) => *v + list_sum(Box::as_ref(next))
+    }
+}
+
+fn list_map_in_place(xs: &mut List, delta: i64) {
+    match(xs) {
+        List::Nil => (),
+        List::Cons(v, next) =>
+            *v = *v + delta;
+            list_map_in_place(Box::as_mut(next), delta)
+    }
+}
+
+enum Expr {
+    Lit(i64),
+    Neg(Box<Expr>),
+    Add(Box<Expr>, Box<Expr>),
+    Mul(Box<Expr>, Box<Expr>),
+}
+
+fn build_expr(depth: i64, seed: i64) -> Expr {
+    if(depth <= 0) { Expr::Lit(seed) }
+    else if((depth & 1) == 0) {
+        Expr::Add(Box::new(build_expr(depth - 1, seed + 1)), Box::new(build_expr(depth - 1, seed + 2)))
+    } else {
+        Expr::Mul(Box::new(Expr::Neg(Box::new(Expr::Lit(2)))), Box::new(build_expr(depth - 1, seed + 1)))
+    }
+}
+
+fn eval_expr(e: &Expr) -> i64 {
+    match(e) {
+        Expr::Lit(n) => *n,
+        Expr::Neg(sub) => 0 - eval_expr(Box::as_ref(sub)),
+        Expr::Add(l, r) => eval_expr(Box::as_ref(l)) + eval_expr(Box::as_ref(r)),
+        Expr::Mul(l, r) => eval_expr(Box::as_ref(l)) * eval_expr(Box::as_ref(r))
+    }
+}
+
+fn fold_neg(e: Expr) -> Expr {
+    match(e) {
+        Expr::Lit(n) => Expr::Lit(n + 1),
+        Expr::Neg(sub) => Expr::Neg(Box::new(fold_neg(Box::into_inner(sub)))),
+        Expr::Add(l, r) => Expr::Add(Box::new(fold_neg(Box::into_inner(l))), Box::new(fold_neg(Box::into_inner(r)))),
+        Expr::Mul(l, r) => Expr::Mul(Box::new(fold_neg(Box::into_inner(l))), Box::new(fold_neg(Box::into_inner(r))))
+    }
+}
+
+fn main() -> () / Console {
+    // 1. Linked list build -> sum -> mutate in place -> sum across 50 drop/alloc cycles
+    let mut total_list = 0i64;
+    for(0..50) { round =>
+        let mut xs = List::Nil;
+        for(0..10) { i => xs = list_push(xs, (i as i64) + (round as i64)) };
+        let s1 = list_sum(&xs);
+        list_map_in_place(&mut xs, 3);
+        let s2 = list_sum(&xs);
+        total_list = total_list + (s2 - s1)
+    };
+    // Each round adds 3 to 10 elements => s2 - s1 == 30; 50 * 30 == 1500
+    println(String::from("list_delta=") + total_list.to_string().as_str());
+
+    // 2. Recursive Box<Expr> build -> eval -> consume & rebuild via Box::into_inner -> eval
+    let mut expr_acc = 0i64;
+    for(0..20) { k =>
+        let e = build_expr(5, k as i64);
+        let v1 = eval_expr(&e);
+        let e2 = fold_neg(e);
+        let v2 = eval_expr(&e2);
+        expr_acc = expr_acc + v1 + v2
+    };
+    println(String::from("expr_acc=") + expr_acc.to_string().as_str())
+}

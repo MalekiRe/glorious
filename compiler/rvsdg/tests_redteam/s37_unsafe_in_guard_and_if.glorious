@@ -1,0 +1,20 @@
+// Soundness test s37: Calling an `unsafe` trait method and dereferencing a raw pointer inside a match guard / if condition outside `unsafe` (MUST FAIL E0401!)
+use std::intrinsics::{ptr_at};
+
+trait Danger {
+    unsafe fn boom(&Self) -> i64
+}
+struct Bomb { pub p: *const i64 }
+impl Danger for Bomb {
+    unsafe fn boom(self: &Bomb) -> i64 { *self.p }
+}
+
+fn main() -> () / Console {
+    let p: *const i64 = unsafe { ptr_at(0usize) };
+    let b = Bomb { p: p };
+    let r = match(1i64) {
+        x if { b.boom() > 0 } => x,
+        _ => if(*p == 0) { 2 } else { 3 }
+    };
+    println(r.to_string())
+}

@@ -1,0 +1,12 @@
+// Soundness test s09: Use-after-move inside `while` loop (MUST FAIL E0302!)
+fn eat(s: String) -> usize { s.len() }
+fn main() -> () / Console {
+    let s = String::from("hello");
+    let mut i = 0;
+    let mut tot = 0usize;
+    while({ i < 2 }) {
+        tot = tot + eat(s);
+        i = i + 1
+    };
+    println((tot as i64).to_string())
+}

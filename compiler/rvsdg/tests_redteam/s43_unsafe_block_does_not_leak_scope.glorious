@@ -1,0 +1,14 @@
+// Soundness s43: an `unsafe { ... }` block must not leak its unsafe scope
+// to expressions/statements immediately after the block closes.
+// MUST FAIL `rvsdg_cc check` with E0401.
+
+use std::intrinsics::{ptr_at};
+
+fn main() / Console {
+    let p: *const i64 = unsafe { ptr_at(0usize) };
+    unsafe {
+        let _inside = *p;
+    };
+    let leaked = *p;
+    println(leaked.to_string());
+}

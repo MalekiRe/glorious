@@ -1,0 +1,9 @@
+// Isolated test: reading fixed array [u8; 4] field inside for_fields / for_fields_mut
+struct WithArr { pub arr: [u8; 4] }
+
+fn main() -> () / Console {
+    let w = WithArr { arr: [11u8, 22u8, 33u8, 44u8] };
+    for_fields(&w) { _nm, val =>
+        println(String::from("ff_arr=") + (val[0] as i64).to_string().as_str() + "," + (val[3] as i64).to_string().as_str())
+    }
+}

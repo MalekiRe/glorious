@@ -1,0 +1,11 @@
+// Soundness test s38: Storing a shorter-lived local reference `&local` into an outer `Vec<&i64>` (MUST FAIL E0304!)
+use std::vec::{Vec};
+
+fn main() -> () / Console {
+    let mut refs: Vec<&i64> = Vec::new();
+    {
+        let local = 42i64;
+        refs.push(&local)
+    };
+    println((*refs[0]).to_string())
+}

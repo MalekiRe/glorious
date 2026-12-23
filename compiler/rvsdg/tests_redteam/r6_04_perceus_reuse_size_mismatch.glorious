@@ -1,0 +1,54 @@
+// Round 6 - r6_04: Perceus MEM_REUSE with mismatched sizes (Small 16B freed -> Large 64B alloc,
+// and Large 64B freed -> Small 16B alloc). Verifies no undersized buffer reuse or heap corruption!
+use std::intrinsics::{mem_alloc, mem_free};
+
+struct Small {
+    pub a: i64,
+    pub b: i64,
+}
+
+struct Large {
+    pub f0: i64, pub f1: i64, pub f2: i64, pub f3: i64,
+    pub f4: i64, pub f5: i64, pub f6: i64, pub f7: i64,
+}
+
+fn churn(iter: i64) -> i64 {
+    let mut acc = 0i64;
+    let mut i = 0i64;
+    while({ i < iter }) {
+        // Alloc Small, poison, free, immediately alloc Large (must NOT reuse 16B slot for 64B!)
+        let mut s = Small { a: 0x11111111, b: 0x22222222 };
+        let canary = Small { a: 1234567, b: 7654321 };
+        let sv = s.a + s.b;
+        discard(s);
+        let lg = Large {
+            f0: i, f1: i + 1, f2: i + 2, f3: i + 3,
+            f4: i + 4, f5: i + 5, f6: i + 6, f7: i + 7,
+        };
+        // Verify canary untouched and Large fields intact
+        if(canary.a != 1234567 or { canary.b != 7654321 }) {
+            return(-999, @churn)
+        };
+        if(sv != 0x33333333) {
+            return(-888, @churn)
+        };
+        acc = acc + lg.f0 + lg.f7;
+        discard(lg);
+        // Immediately alloc Small zeroed via mem_alloc after Large drop
+        let z: *mut Small = unsafe { mem_alloc(16usize, 8usize) as *mut Small };
+        let za = unsafe { (*z).a };
+        let zb = unsafe { (*z).b };
+        unsafe { mem_free(z as usize) };
+        if(za != 0 or { zb != 0 }) {
+            return(-777, @churn)
+        };
+        i = i + 1;
+    };
+    acc
+}
+
+fn main() -> () / Console {
+    // sum_{i=0..199} (2*i + 7) = 2*(199*200/2) + 200*7 = 39800 + 1400 = 41200
+    let r = churn(200);
+    println(String::from("reuse_mismatch=") + r.to_string().as_str())
+}

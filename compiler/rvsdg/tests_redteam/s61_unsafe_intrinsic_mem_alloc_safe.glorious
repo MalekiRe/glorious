@@ -1,0 +1,10 @@
+// Soundness s61: calling unsafe intrinsic `mem_alloc` / `ptr_write` outside `unsafe` block
+// MUST FAIL `rvsdg_cc check` with E0401.
+use std::intrinsics::{mem_alloc, ptr_write, mem_free};
+
+fn main() / Console {
+    let p = mem_alloc(8usize, 8usize);
+    ptr_write(p, 0, 123i64);
+    mem_free(p);
+    println("escaped");
+}

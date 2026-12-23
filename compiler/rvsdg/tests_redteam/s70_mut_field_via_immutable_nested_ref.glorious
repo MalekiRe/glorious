@@ -1,0 +1,17 @@
+// Soundness s70: mutating a struct field via auto-deref on `&&mut Counter` (`r.n = 5`)
+// MUST FAIL `rvsdg_cc check` with E0303.
+
+struct Counter {
+    pub n: i64,
+}
+
+fn bad(r: &(&mut Counter)) {
+    r.n = 5;
+}
+
+fn main() / Console {
+    let mut c = Counter { n: 0 };
+    let mc: &mut Counter = &mut c;
+    bad(&mc);
+    println(c.n.to_string());
+}

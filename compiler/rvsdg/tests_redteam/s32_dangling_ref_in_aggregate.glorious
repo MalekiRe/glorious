@@ -1,0 +1,18 @@
+// Soundness test s32: Returning a struct/tuple containing a reference `&T` to a local variable (MUST FAIL E0304!)
+struct RefBox<'a> { pub r: &'a i64 }
+
+fn escape_struct_ref() -> RefBox<'static> {
+    let local = 42i64;
+    RefBox { r: &local }
+}
+
+fn escape_tuple_ref() -> (&'static i64, i64) {
+    let local = 99i64;
+    (&local, 1)
+}
+
+fn main() -> () / Console {
+    let b = escape_struct_ref();
+    let t = escape_tuple_ref();
+    println(((*b.r) + (*t.0)).to_string())
+}

@@ -1,0 +1,111 @@
+// Generic hash-consing interner and hashing primitives shared across the compiler.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use std::intrinsics::{int_wrapping_mul};
+
+pub const HASH_INIT: u64 = 1469598103934665603u64;
+pub const INTERNER_NONE: u32 = 4294967295u32;
+
+#[inline(hint)]
+pub fn hash_mix(h: u64, x: u64) -> u64 {
+    let m = (int_wrapping_mul((h ^ x) as i64, -7046029254386353131i64)) as u64;
+    m ^ (m >> 32u64)
+}
+
+pub fn hash_u32s(mut h: u64, xs: &[u32]) -> u64 {
+    for(0..xs.len()) { k => h = hash_mix(h, xs[k] as u64) }; h
+}
+
+pub fn hash_str(mut h: u64, s: &str) -> u64 {
+    let bs = s.as_bytes();
+    for(0..bs.len()) { k => h = hash_mix(h, bs[k] as u64) }; h
+}
+
+#[inline(hint)]
+pub fn pack_u64(hi: u32, lo: u32) -> u64 { ((hi as u64) << 32u64) | (lo as u64) }
+
+pub fn vec_u32_eq(a: &Vec<u32>, b: &Vec<u32>) -> Bool {
+    a.len() == b.len() and { not(any_of(a.len()) { i => a[i] != b[i] }) }
+}
+
+pub struct Interner<T> { pub items: Vec<T>, pub map: HashMap<u64, u32>, pub next: Vec<u32> }
+
+pub fn interner_new<T>() -> Interner<T> {
+    Interner { items: Vec::new(), map: HashMap::new(), next: Vec::new() }
+}
+
+pub fn interner_clear_index<T>(p: &mut Interner<T>) { p.map = HashMap::new(); p.next = Vec::new() }
+
+pub fn interner_push_raw<T>(p: &mut Interner<T>, item: T) -> u32 {
+    let idx = p.items.len() as u32; p.items.push(item); p.next.push(INTERNER_NONE); idx
+}
+
+pub fn intern_insert<T>(p: &mut Interner<T>, hash: u64, item: T) -> u32 {
+    let idx = p.items.len() as u32;
+    p.items.push(item);
+    p.next.push(HashMap::get_or(&p.map, &hash, INTERNER_NONE));
+    let _ = HashMap::insert(&mut p.map, hash, idx);
+    idx
+}
+
+#[inline(alwaysmir)]
+pub fn intern_find<T, E>(p: &Interner<T>, hash: u64, eq: E) -> Option<u32>
+where E: Fn<(&T), Output = Bool> {
+    let (mut ci, mut hit) = (HashMap::get_or(&p.map, &hash, INTERNER_NONE), INTERNER_NONE);
+    while({ ci != INTERNER_NONE and { hit == INTERNER_NONE } }) {
+        if(eq(&p.items[ci as usize])) { hit = ci } else { ci = p.next[ci as usize] }
+    };
+    if(hit != INTERNER_NONE) { Some(hit) } else { None }
+}
+
+#[inline(alwaysmir)]
+pub fn intern_by<T, E, M>(p: &mut Interner<T>, hash: u64, eq: E, make: M) -> u32
+where E: Fn<(&T), Output = Bool>, M: Fn<(), Output = T> {
+    intern_find(p, hash, eq) else { intern_insert(p, hash, make()) }
+}
+
+pub fn str_interner_new() -> Interner<String> {
+    let mut p = interner_new();
+    let _ = intern_insert(&mut p, hash_str(HASH_INIT, ""), String::new());
+    p
+}
+
+pub fn intern_str(p: &mut Interner<String>, s: &str) -> u32 {
+    if(s.len() == 0 and { p.items.len() > 0 } and { p.items[0].len() == 0 }) {
+        return(0u32, @intern_str)
+    };
+    intern_by(p, hash_str(HASH_INIT, s), { cur => cur.as_str() == s }, { String::from(s) })
+}
+
+pub fn intern_u32s(p: &mut Interner<Vec<u32>>, xs: &[u32]) -> u32 {
+    let h = hash_u32s(hash_mix(HASH_INIT, xs.len() as u64), xs);
+    intern_by(
+        p,
+        h,
+        { cur => cur.len() == xs.len() and { not(any_of(xs.len()) { i => cur[i] != xs[i] }) } },
+        { let mut v = Vec::with_capacity(xs.len()); for(0..xs.len()) { k => v.push(xs[k]) }; v }
+    )
+}
+
+pub fn last_seg<'a>(s: &'a str) -> &'a str {
+    let (b, mut i) = (s.as_bytes(), s.as_bytes().len());
+    while({ i > 0 }) {
+        i = i - 1;
+        if(int(b[i]) == 58) { return(s.slice(i + 1, b.len()), @last_seg) }
+    };
+    s
+}
+
+pub fn in_pipe_set(tbl: &str, k: &str) -> Bool {
+    let (tb, kb) = (tbl.as_bytes(), k.as_bytes());
+    let (tn, kn) = (tb.len(), kb.len());
+    if(kn == 0 or { tn < kn + 2 }) { return(false, @in_pipe_set) };
+    let mut i = 0usize;
+    while({ i + kn + 1 < tn }) {
+        if(int(tb[i]) == 124 and { int(tb[i + kn + 1]) == 124 }
+            and { tbl.slice(i + 1, i + 1 + kn) == k }) { return(true, @in_pipe_set) };
+        i = i + 1
+    };
+    false
+}

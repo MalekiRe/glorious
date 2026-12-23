@@ -1,0 +1,91 @@
+// Round 8 - r8_01: ptr_elem on [u8; 8], [i32; 4], and #[repr(C)] struct CPkt
+// + generic replace_typed(ptr_mut_ref(p), val) using read_out/overwrite + swap + RefCell::replace.
+// Catches generic read_out/overwrite ABI mismatch on #[repr(C)] struct via ptr_mut_ref!
+use std::intrinsics::{mem_alloc, mem_free, ptr_elem, ptr_mut_at, ptr_mut_ref};
+use std::mem::{size_of, align_of, swap};
+use std::cell::{RefCell};
+
+#[repr(C)]
+struct CPkt {
+    pub tag: u8,
+    pub val: i32,
+    pub big: i64,
+}
+
+fn replace_typed<T>(dst: &mut T, src: T) -> T where T: Use<[1, 1]> {
+    unsafe {
+        let old = read_out(dst);
+        overwrite(dst, src);
+        old
+    }
+}
+
+fn main() -> () / Console {
+    // 1. ptr_elem on [u8; 8] heap buffer
+    let raw_u8 = unsafe { mem_alloc(8usize, 1usize) };
+    let pu8: *mut u8 = unsafe { ptr_mut_at(raw_u8) };
+    for(0..8) { i =>
+        let p = ptr_elem(pu8, i);
+        unsafe { *p = ((i as u8) + 10u8) };
+    };
+    let mut sum_u8 = 0i64;
+    for(0..8) { i =>
+        let p = ptr_elem(pu8, i);
+        sum_u8 = sum_u8 + (unsafe { *p } as i64);
+    };
+    unsafe { mem_free(raw_u8) };
+
+    // 2. ptr_elem on [i32; 4] heap buffer
+    let raw_i32 = unsafe { mem_alloc(16usize, 4usize) };
+    let pi32: *mut i32 = unsafe { ptr_mut_at(raw_i32) };
+    for(0..4) { i =>
+        let p = ptr_elem(pi32, i);
+        unsafe { *p = -((i as i32) + 1) * 100i32 };
+    };
+    let mut sum_i32 = 0i64;
+    for(0..4) { i =>
+        let p = ptr_elem(pi32, i);
+        sum_i32 = sum_i32 + (unsafe { *p } as i64);
+    };
+    unsafe { mem_free(raw_i32) };
+
+    // 3. ptr_elem + replace_typed + swap on #[repr(C)] struct CPkt
+    let sz = size_of<CPkt>();
+    let al = align_of<CPkt>();
+    let raw_c = unsafe { mem_alloc(sz * 3usize, al) };
+    let pc: *mut CPkt = unsafe { ptr_mut_at(raw_c) };
+    for(0..3) { i =>
+        let p = ptr_elem(pc, i);
+        unsafe {
+            (*p).tag = (i as u8) + 1u8;
+            (*p).val = ((i as i32) + 1i32) * 10i32;
+            (*p).big = ((i as i64) + 1i64) * 1000i64;
+        };
+    };
+    let p1 = ptr_elem(pc, 1usize);
+    let old1 = replace_typed(unsafe { ptr_mut_ref(p1) }, CPkt { tag: 9u8, val: 90i32, big: 9000i64 });
+    let new1_sum = unsafe { ((*p1).tag as i64) + ((*p1).val as i64) + (*p1).big };
+    let old1_sum = (old1.tag as i64) + (old1.val as i64) + old1.big;
+
+    let mut a = CPkt { tag: 1u8, val: 2i32, big: 3i64 };
+    let mut b = CPkt { tag: 4u8, val: 5i32, big: 6i64 };
+    swap(&mut a, &mut b);
+    let sw = (a.tag as i64) * 100 + (a.val as i64) * 10 + a.big + (b.tag as i64);
+
+    // 4. RefCell::replace on #[repr(C)] struct
+    let rc = RefCell::new(CPkt { tag: 3u8, val: 30i32, big: 300i64 });
+    let prev = rc.replace(CPkt { tag: 7u8, val: 70i32, big: 700i64 });
+    let cur = rc.replace(CPkt { tag: 0u8, val: 0i32, big: 0i64 });
+    let rc_sum = prev.big + cur.big;
+
+    unsafe { mem_free(raw_c) };
+
+    // Expected: ptrs=108,-1000,2022,9099,457,1000
+    println(String::from("ptrs=")
+        + sum_u8.to_string().as_str() + ","
+        + sum_i32.to_string().as_str() + ","
+        + old1_sum.to_string().as_str() + ","
+        + new1_sum.to_string().as_str() + ","
+        + sw.to_string().as_str() + ","
+        + rc_sum.to_string().as_str())
+}

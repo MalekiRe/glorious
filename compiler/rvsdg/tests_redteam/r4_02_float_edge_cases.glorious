@@ -1,0 +1,63 @@
+// Round 4 - r4_02: Float (f32/f64) edge cases
+// NaN comparisons, -0.0 == 0.0, f64 <-> i64 / f32 <-> f64 casts, negative float arithmetic,
+// and struct containing mixed f32/f64/i32/u8.
+struct MixedFloats {
+    pub tag: u8,
+    pub f1: f32,
+    pub big: f64,
+    pub cnt: i32,
+    pub f2: f32,
+}
+
+fn dyn_f64(x: f64) -> f64 { x }
+fn dyn_f32(x: f32) -> f32 { x }
+
+fn main() -> () / Console {
+    // 1. NaN comparisons (f64 & f32) + -0.0 == 0.0
+    let z = dyn_f64(0.0);
+    let nz = dyn_f64(-0.0);
+    let nan = z / z;
+    let c_eq = nan == nan;    // F
+    let c_ne = nan != nan;    // T
+    let c_lt = nan < 1.0;     // F
+    let c_le = nan <= 1.0;    // F
+    let c_gt = nan > -1.0;    // F
+    let c_ge = nan >= -1.0;   // F
+    let c_nz = nz == z;       // T
+    let nan_str = String::from("")
+        + (if(c_eq) { "T" } else { "F" })
+        + (if(c_ne) { "T" } else { "F" })
+        + (if(c_lt) { "T" } else { "F" })
+        + (if(c_le) { "T" } else { "F" })
+        + (if(c_gt) { "T" } else { "F" })
+        + (if(c_ge) { "T" } else { "F" })
+        + (if(c_nz) { "T" } else { "F" });
+    // Expected: FTFFFFT
+    println(String::from("nan64=") + nan_str.as_str());
+
+    let z32 = dyn_f32(0.0f32);
+    let nan32 = z32 / z32;
+    let f32_str = String::from("")
+        + (if(nan32 == nan32) { "T" } else { "F" })
+        + (if(nan32 != nan32) { "T" } else { "F" })
+        + (if(nan32 < 1.0f32) { "T" } else { "F" })
+        + (if(dyn_f32(-0.0f32) == z32) { "T" } else { "F" });
+    // Expected: FTFT
+    println(String::from("nan32=") + f32_str.as_str());
+
+    // 2. Casts: i64 -> f64 -> i64, f64 -> f32 -> f64, negative float arithmetic
+    let a = -12345i64;
+    let af = a as f64;
+    let back = (af * -2.0 + 10.5) as i64; // 24690 + 10.5 -> 24700
+    let narrow = (dyn_f64(-7.25) as f32);
+    let widen = (narrow as f64) * 4.0;    // -29.0
+    println(String::from("casts=") + back.to_string().as_str() + "," + (widen as i64).to_string().as_str());
+
+    // 3. Mixed struct layout with f32/f64/i32/u8
+    let mut m = MixedFloats { tag: 7u8, f1: -2.5f32, big: 100.25, cnt: -40i32, f2: 6.5f32 };
+    m.f1 = m.f1 + m.f2;       // 4.0f32
+    m.big = m.big * -2.0;     // -200.5
+    let sum_m = (m.tag as i64) + (m.f1 as i64) + (m.big as i64) + (m.cnt as i64) + (m.f2 as i64);
+    // Expected: 7 + 4 + (-200) + (-40) + 6 = -223
+    println(String::from("mixed=") + sum_m.to_string().as_str())
+}

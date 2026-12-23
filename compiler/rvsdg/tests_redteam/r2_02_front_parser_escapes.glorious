@@ -1,0 +1,77 @@
+// Round 2 - front.glorious & string/char escaping stress:
+// Operator precedence, chained postfix/unary, escaped quotes/null/\xNN/\u{...}, char escapes/unicode,
+// deeply nested generic angle brackets (`>>` splitting), multi-bound `where` clauses, trailing commas.
+use std::vec::{Vec};
+
+struct Inner { pub b: [i64; 3], }
+struct Outer { pub inn: Inner, }
+
+trait TrA { fn ta(&Self) -> i64 }
+trait TrB { fn tb(&Self) -> i64 }
+
+struct Val { pub n: i64, }
+impl TrA for Val { fn ta(self: &Val) -> i64 { self.n + 1 } }
+impl TrB for Val { fn tb(self: &Val) -> i64 { self.n * 2 } }
+
+fn multi_where<T, U>(
+    x: &T,
+    y: &U,
+) -> i64
+where
+    T: TrA + TrB,
+    U: TrA + TrB,
+{
+    x.ta() + x.tb() + y.ta() + y.tb()
+}
+
+fn main() -> () / Console {
+    // 1. Chained unary/postfix/field/index/borrow/deref
+    let mut o = Outer { inn: Inner { b: [10, 20, 30], }, };
+    let neg_elem = -o.inn.b[1]; // Expected: -20
+    let mut arr = [Outer { inn: Inner { b: [1, 2, 3] } }];
+    let r = &mut arr[0].inn.b[2];
+    *r = 77;
+    let p_ref = &o;
+    let deref_f = p_ref.inn.b[0];
+    println(String::from("chain=") + neg_elem.to_string().as_str() + "," + arr[0].inn.b[2].to_string().as_str() + "," + deref_f.to_string().as_str());
+
+    // 2. Operator precedence
+    let p1 = 2 + 3 * 4;           // 14
+    let p2 = 1 << 2 + 1;          // check: << is prec 7, + is prec 6 -> (1 << 2) + 1 = 5
+    let p3 = - -5;                // 5
+    println(String::from("prec=") + p1.to_string().as_str() + "," + p2.to_string().as_str() + "," + p3.to_string().as_str());
+
+    // 3. String escapes: quotes, backslash, NUL byte, \x41, \u{00E9} (é = 2 bytes C3 A9), \u{1F600} (4 bytes F0 9F 98 80)
+    let s_q = "a\"b\\c";
+    let s_nul = "a\0b";
+    let s_hex = "\x41\x42";
+    let s_uni = "\u{00e9}\u{1f600}";
+    println(String::from("str_lens=")
+        + (s_q.len() as i64).to_string().as_str() + ","
+        + (s_nul.len() as i64).to_string().as_str() + ","
+        + (s_hex.len() as i64).to_string().as_str() + ":" + s_hex + ","
+        + (s_uni.len() as i64).to_string().as_str());
+
+    // 4. Char literals: ASCII, escape \n, \x41, \u{00E9}, direct UTF-8 'é'
+    let c_hex = '\x41' as i64;      // Expected: 65
+    let c_uni = '\u{00e9}' as i64;  // Expected: 233
+    let c_utf = 'é' as i64;         // Expected: 233
+    println(String::from("chars=") + c_hex.to_string().as_str() + "," + c_uni.to_string().as_str() + "," + c_utf.to_string().as_str());
+
+    // 5. Deeply nested generic angle brackets (`>>` splitting)
+    let mut deep: Vec<Result<Option<Vec<i64>>, String>> = Vec::new();
+    let mut inner_v: Vec<i64> = Vec::new();
+    inner_v.push(42);
+    deep.push(Ok(Some(inner_v)));
+    deep.push(Err(String::from("bad")));
+    let got = match(&deep[0]) {
+        Ok(o) => match(o) { Some(v) => v[0], None => -1 },
+        Err(_) => -2
+    };
+    println(String::from("deep_gen=") + got.to_string().as_str());
+
+    // 6. Multi-bound where clause + trailing commas
+    let v1 = Val { n: 3, };
+    let v2 = Val { n: 5, };
+    println(String::from("where=") + multi_where(&v1, &v2,).to_string().as_str())
+}

@@ -1,0 +1,10 @@
+// Soundness test s23: `is` pattern destructuring a linear Use<[1, 1]> inside a tuple without consuming it (MUST FAIL E0301!)
+struct Tok { pub id: i64 }
+impl Use<[1, 1]> for Tok {}
+
+fn main() -> () / Console {
+    let pair = (Tok { id: 1 }, 2i64);
+    if(pair is (t, _)) {
+        println("leaked")
+    }
+}

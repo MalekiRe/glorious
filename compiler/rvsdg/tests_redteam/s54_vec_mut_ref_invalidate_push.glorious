@@ -1,0 +1,12 @@
+// Soundness s54: borrow element `&v[0]`, then mutate `v.push(...)` (reallocates Vec!), then read `*r`!
+// Classic use-after-free via Vec reallocation — MUST FAIL `rvsdg_cc check` with E0303.
+use std::vec::{Vec};
+
+fn main() / Console {
+    let mut v = Vec::from_array([10i64, 20i64]);
+    let r = &v[0];
+    for(0..100) { i =>
+        v.push(i as i64);
+    };
+    println((*r).to_string());
+}
