@@ -8,7 +8,7 @@
 fn whole_lt<T>(a: T, b: T) -> Bool where T: Use<[0, *]> { bool(int_lt(a, b)) }
 fn whole_eq<T>(a: T, b: T) -> Bool where T: Use<[0, *]> { bool(int_eq(a, b)) }
 fn whole_signed<T>(least: T) -> Bool where T: Use<[0, *]> {
-    bool(int_lt(least, int_sub(least, least)))
+    bool(int_lt(least, int_xor(least, least)))
 }
 // Every bit set: -1, or the greatest.
 fn whole_ones<T>(least: T, most: T) -> T where T: Use<[0, *]> { int_xor(least, most) }
@@ -16,21 +16,28 @@ fn whole_of<T>(n: u32) -> T where T: Use<[0, *]> { int_as(n) }
 
 // Added, taken away, multiplied, divided, if the result fits.
 fn whole_checked_add<T>(a: T, b: T, least: T, most: T) -> Option<T> where T: Use<[0, *]> {
-    let fits = if(whole_lt(int_sub(a, a), b)) { not(whole_lt(int_sub(most, b), a)) } else {
-        not(whole_lt(a, int_sub(least, b)))
+    let zero = int_xor(a, a);
+    let fits = if(whole_lt(zero, b)) {
+        not(whole_lt(whole_wrapping_sub(most, b, least, most), a))
+    } else {
+        not(whole_lt(a, whole_wrapping_sub(least, b, least, most)))
     };
-    if(fits) { Some(int_add(a, b)) } else { None }
+    if(fits) { Some(int_wrapping_add(a, b)) } else { None }
 }
 fn whole_checked_sub<T>(a: T, b: T, least: T, most: T) -> Option<T> where T: Use<[0, *]> {
-    let fits = if(whole_lt(int_sub(a, a), b)) { not(whole_lt(a, int_add(least, b))) } else {
-        not(whole_lt(int_add(most, b), a))
+    let zero = int_xor(a, a);
+    let fits = if(whole_lt(zero, b)) {
+        not(whole_lt(a, int_wrapping_add(least, b)))
+    } else {
+        not(whole_lt(int_wrapping_add(most, b), a))
     };
-    if(fits) { Some(int_sub(a, b)) } else { None }
+    if(fits) { Some(whole_wrapping_sub(a, b, least, most)) } else { None }
 }
 fn whole_checked_neg<T>(a: T, least: T, most: T) -> Option<T> where T: Use<[0, *]> {
-    let zero = int_sub(a, a);
-    if(whole_signed(least)) { if(whole_eq(a, least)) { None } else { Some(int_sub(zero, a)) } }
-    else if(whole_eq(a, zero)) { Some(a) } else { None }
+    let zero = int_xor(a, a);
+    if(whole_signed(least)) {
+        if(whole_eq(a, least)) { None } else { Some(whole_wrapping_neg(a, least, most)) }
+    } else if(whole_eq(a, zero)) { Some(a) } else { None }
 }
 // (Where neither is 0 nor -1: wrapped, the product divided by one gives
 // the other back only where it fits.)
@@ -907,22 +914,22 @@ impl i64 {
     pub const MAX: i64 = 9223372036854775807i64;
     pub const BITS: u32 = 64u32;
     pub fn checked_add(a: i64, b: i64) -> Option<i64> {
-        whole_checked_add(a, b, (-9223372036854775807i64 - 1i64), 9223372036854775807i64)
+        whole_checked_add(a, b, int_wrapping_add(-9223372036854775807i64, -1i64), 9223372036854775807i64)
     }
     pub fn checked_sub(a: i64, b: i64) -> Option<i64> {
-        whole_checked_sub(a, b, (-9223372036854775807i64 - 1i64), 9223372036854775807i64)
+        whole_checked_sub(a, b, int_wrapping_add(-9223372036854775807i64, -1i64), 9223372036854775807i64)
     }
     pub fn checked_mul(a: i64, b: i64) -> Option<i64> {
-        whole_checked_mul(a, b, (-9223372036854775807i64 - 1i64), 9223372036854775807i64)
+        whole_checked_mul(a, b, int_wrapping_add(-9223372036854775807i64, -1i64), 9223372036854775807i64)
     }
     pub fn checked_div(a: i64, b: i64) -> Option<i64> {
-        whole_checked_div(a, b, (-9223372036854775807i64 - 1i64), 9223372036854775807i64)
+        whole_checked_div(a, b, int_wrapping_add(-9223372036854775807i64, -1i64), 9223372036854775807i64)
     }
     pub fn checked_rem(a: i64, b: i64) -> Option<i64> {
-        whole_checked_rem(a, b, (-9223372036854775807i64 - 1i64), 9223372036854775807i64)
+        whole_checked_rem(a, b, int_wrapping_add(-9223372036854775807i64, -1i64), 9223372036854775807i64)
     }
     pub fn checked_neg(a: i64) -> Option<i64> {
-        whole_checked_neg(a, (-9223372036854775807i64 - 1i64), 9223372036854775807i64)
+        whole_checked_neg(a, int_wrapping_add(-9223372036854775807i64, -1i64), 9223372036854775807i64)
     }
     pub fn checked_shl(x: i64, s: u32) -> Option<i64> {
         whole_checked_shl(x, s, (-9223372036854775807i64 - 1i64), 64u32)
@@ -1149,22 +1156,22 @@ impl isize {
     pub const MAX: isize = 9223372036854775807isize;
     pub const BITS: u32 = 64u32;
     pub fn checked_add(a: isize, b: isize) -> Option<isize> {
-        whole_checked_add(a, b, (-9223372036854775807isize - 1isize), 9223372036854775807isize)
+        whole_checked_add(a, b, int_wrapping_add(-9223372036854775807isize, -1isize), 9223372036854775807isize)
     }
     pub fn checked_sub(a: isize, b: isize) -> Option<isize> {
-        whole_checked_sub(a, b, (-9223372036854775807isize - 1isize), 9223372036854775807isize)
+        whole_checked_sub(a, b, int_wrapping_add(-9223372036854775807isize, -1isize), 9223372036854775807isize)
     }
     pub fn checked_mul(a: isize, b: isize) -> Option<isize> {
-        whole_checked_mul(a, b, (-9223372036854775807isize - 1isize), 9223372036854775807isize)
+        whole_checked_mul(a, b, int_wrapping_add(-9223372036854775807isize, -1isize), 9223372036854775807isize)
     }
     pub fn checked_div(a: isize, b: isize) -> Option<isize> {
-        whole_checked_div(a, b, (-9223372036854775807isize - 1isize), 9223372036854775807isize)
+        whole_checked_div(a, b, int_wrapping_add(-9223372036854775807isize, -1isize), 9223372036854775807isize)
     }
     pub fn checked_rem(a: isize, b: isize) -> Option<isize> {
-        whole_checked_rem(a, b, (-9223372036854775807isize - 1isize), 9223372036854775807isize)
+        whole_checked_rem(a, b, int_wrapping_add(-9223372036854775807isize, -1isize), 9223372036854775807isize)
     }
     pub fn checked_neg(a: isize) -> Option<isize> {
-        whole_checked_neg(a, (-9223372036854775807isize - 1isize), 9223372036854775807isize)
+        whole_checked_neg(a, int_wrapping_add(-9223372036854775807isize, -1isize), 9223372036854775807isize)
     }
     pub fn checked_shl(x: isize, s: u32) -> Option<isize> {
         whole_checked_shl(x, s, (-9223372036854775807isize - 1isize), 64u32)

@@ -1,0 +1,39 @@
+// Positive test: #[no_panic] with wrapping/checked arithmetic and Option/Result.
+
+use std::host::{run_host, println};
+
+#[no_panic]
+fn safe_add_pair(a: i64, b: i64) -> Option<i64> {
+    a.checked_add(b)
+}
+
+#[no_panic]
+fn safe_sub_pair(a: i64, b: i64) -> Option<i64> {
+    a.checked_sub(b)
+}
+
+#[no_panic]
+fn safe_neg_val(a: i64) -> Option<i64> {
+    a.checked_neg()
+}
+
+#[no_panic]
+fn safe_compute(a: i64, b: i64) -> Result<i64, i64> {
+    let sum = safe_add_pair(a, b) else { return(Err(1i64), @safe_compute) };
+    let diff = safe_sub_pair(sum, 10i64) else { return(Err(2i64), @safe_compute) };
+    let neg = safe_neg_val(diff) else { return(Err(3i64), @safe_compute) };
+    let wrapped = neg.wrapping_mul(3i64).wrapping_add(7i64);
+    Ok(wrapped)
+}
+
+fn main() {
+    run_host({
+        let r1 = safe_compute(25i64, 17i64) else { e => e };
+        let r2 = safe_compute(9223372036854775807i64, 1i64) else { e => e };
+        if(r1 == -89i64 and { r2 == 1i64 }) {
+            println("OK_NO_PANIC")
+        } else {
+            println("UNEXPECTED")
+        }
+    })
+}

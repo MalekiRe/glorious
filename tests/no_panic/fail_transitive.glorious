@@ -1,0 +1,22 @@
+// Negative test: transitive call from #[no_panic] to panicking helper must be rejected.
+
+#[inline(never)]
+fn leaf_panicker(x: i64, y: i64) -> i64 {
+    x + y
+}
+
+#[inline(never)]
+fn middle_layer(x: i64, y: i64) -> i64 {
+    leaf_panicker(x, y)
+}
+
+#[no_panic]
+#[inline(never)]
+fn safe_entry(x: i64, y: i64) -> i64 {
+    middle_layer(x, y)
+}
+
+fn main() {
+    let _ = safe_entry(10i64, 20i64);
+    ()
+}

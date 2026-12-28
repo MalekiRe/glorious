@@ -13,8 +13,9 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause,
     Sig, CExport, Niche, niche_of_tagged, niche_unit_code, EXP_C, INLINE_DEFAULT, INLINE_ALWAYS,
-    INLINE_NEVER, GPU_F32_SQRT, GPU_PACK_F16X2, GPU_UNPACK_F16X2_LO, GPU_UNPACK_F16X2_HI,
-    GPU_F16X2_ADD, GPU_F16X2_SUB, GPU_F16X2_MUL, GPU_F16X2_FMA, empty, tm_next};
+    INLINE_NEVER, HINT_NO_PANIC, GPU_F32_SQRT, GPU_PACK_F16X2, GPU_UNPACK_F16X2_LO,
+    GPU_UNPACK_F16X2_HI, GPU_F16X2_ADD, GPU_F16X2_SUB, GPU_F16X2_MUL, GPU_F16X2_FMA, empty,
+    tm_next};
 use crate::stage2::native::analysis::{NO, BitMap2, bm2_has, bm2_new, sig_of, arity, drop_of,
     clause_at, clause_binds, binds_count, tm_uses, Escapes, escaping_mh, make_has_drop,
     make_may_hold, escaping_params_with, escaping_params_with_pre, written_params_with, Effects,
@@ -5298,6 +5299,7 @@ fn init_core_sfn_header(
     sf.is_unw_ret = not(is_dir);
     sf.inline_hint = int_and(sg.inline_hint, 3usize); sf.cold = get_bool(&g.cold, fi);
     sf.fast_math = int_and(sg.inline_hint, 4usize) != 0;
+    sf.no_panic = int_and(sg.inline_hint, HINT_NO_PANIC) != 0;
     let bb0 = if(with_entry_bb) { sfn_block(&mut sf) } else { SNO };
     let add_p = fn(f: &mut SFn, st: STy, attr: String) -> usize {
         let v = if(with_entry_bb) { sfn_block_param(f, bb0, st) } else {

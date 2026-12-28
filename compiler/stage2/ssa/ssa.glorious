@@ -5,6 +5,7 @@ pub mod lower;
 pub mod full;
 pub mod opt;
 pub mod legalize;
+pub mod no_panic;
 
 use std::vec::{Vec};
 use crate::stage2::core::{Program};
@@ -14,6 +15,7 @@ pub use ir::{SNO, STy, SBin, SCmp, SCast, StructHint, SOp, SInst, STerm, SBlock,
     MemEffect, mem_effect_eq, SGlobal, OpenBlock, blk_id, SFn, SProg, sty_eq, sty_bytes, sty_name,
     sty_tag, u64_bits, i64_bits, format_ssa, SCallLoc, SDbgField, SDbgType, SFnDebug, SDebugInfo,
     empty_fn_debug, empty_debug_info};
+pub use no_panic::{verify_no_panic, verify_no_panic_with_names};
 
 pub fn build_ssa_prepared(
     p: &Program,
@@ -56,7 +58,14 @@ pub fn build_ssa_full_prepared(
 ) -> Result<SProg, String> {
     match(full::lower_full_to_ssa(p, pm, lib_mode, raw_exports, inline_small)) {
         Err(e) => Err(e),
-        Ok(mut sp) => if(run_opt) { opt::opt_sprog(&mut sp) }; Ok(sp)
+        Ok(mut sp) =>
+            if(run_opt) {
+                opt::opt_sprog(&mut sp);
+                no_panic::verify_no_panic_with_names(&sp, &p.names) else {
+                    e => return(Err(e), @build_ssa_full_prepared)
+                }
+            };
+            Ok(sp)
     }
 }
 

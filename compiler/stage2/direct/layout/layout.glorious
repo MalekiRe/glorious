@@ -1,11 +1,11 @@
 // Inline Core layout lowering, export/GPU attribute parsing, literal decoders,
 // and diagnostic helpers (`stage2::direct::layout`).
 
-use std::intrinsics::{int_or, int_shl, int_wrapping_add, int_wrapping_mul, int_xor};
+use std::intrinsics::{int_and, int_or, int_shl, int_wrapping_add, int_wrapping_mul, int_xor};
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
 use crate::front::lex::{Kind as TokenKind, digit_of};
-use crate::front::syntax::{Kind, Tree, own_has_text, each_own_tok};
+use crate::front::syntax::{Kind, Tree, own_has_text, each_own_tok, each_child};
 use crate::front::names::{Program as Source, NO as NAMES_NO};
 use crate::front::names::model::{ftree};
 use crate::front::hir::{HSpan, HNONE};
@@ -14,7 +14,7 @@ use crate::front::types::model::{T_CON, NONE};
 use crate::stage2::core::{Span, empty, Atom, IntOp, Rhs, MemOp, Pat, Tm, Sig, Program, push_span,
     tm_next, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_VERTEX, EXP_SPIRV_FRAGMENT,
     INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, HINT_FAST_MATH, HINT_FTZ, HINT_UNIFORM,
-    HINT_NOUNROLL, HINT_THREADED, HINT_NOTHREADED, GPU_FLAG_FTZ, GPU_FLAG_UNIFORM,
+    HINT_NOUNROLL, HINT_THREADED, HINT_NOTHREADED, HINT_NO_PANIC, GPU_FLAG_FTZ, GPU_FLAG_UNIFORM,
     GPU_FLAG_NOUNROLL, GPU_FLAG_THREADED, GPU_FLAG_NOTHREADED};
 use crate::stage2::lower::{Types, Ty, intern, ctor_fields_of, NO, Cache, lay_of, reaches, freeze_ty,
     undecided, boxes_of};
@@ -475,9 +475,33 @@ pub fn inline_hint_of(t: &Tree, fn_node: usize) -> usize {
                     }
                     else if(s == "nounroll") { flags = int_or(flags, HINT_NOUNROLL) }
                     else if(s == "threaded") { flags = int_or(flags, HINT_THREADED) }
-                    else { if(s == "nothreaded") { flags = int_or(flags, HINT_NOTHREADED) }; }
+                    else if(s == "nothreaded") { flags = int_or(flags, HINT_NOTHREADED) }
+                    else {
+                        if(s == "no_panic") { flags = int_or(flags, HINT_NO_PANIC) };
+                    }
             }
         };
+    };
+    let mut anc = cur;
+    let mut checking_anc = true;
+    while({ checking_anc and { int_and(flags, HINT_NO_PANIC) == 0 } }) {
+        let p = if(anc < t.parents.len()) { t.parents[anc] } else { NO };
+        if(p == NO or { p >= t.nodes.len() }) {
+            checking_anc = false
+        } else {
+            if(p == 0 or { t.nodes[p].kind == Kind::Mod }) {
+                each_child(t, p) {
+                    c =>
+                        if(t.nodes[c].kind == Kind::Attr and { own_has_text(t, c, "!") }
+                            and { Tree::last_child(t, c).is_none() }
+                            and { not(own_has_text(t, c, "::")) }
+                            and { own_has_text(t, c, "no_panic") }) {
+                            flags = int_or(flags, HINT_NO_PANIC)
+                        };
+                }
+            };
+            if(p == 0) { checking_anc = false } else { anc = p }
+        }
     };
     int_or(mode, flags)
 }
