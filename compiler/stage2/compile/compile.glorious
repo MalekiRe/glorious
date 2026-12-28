@@ -32,7 +32,8 @@ use crate::stage2::native::ssa_bc::{plan_ssa_bc_shards as plan_bc,
     module_ssa_bc_shards_opt as bc_opt, module_ssa_bc_shards_opt_with_sp as bc_opt_sp};
 use crate::stage2::cgen::{emit_c_module as cgen_mod};
 use crate::stage2::ssa::{SNO, SProg, SCallLoc, SFnDebug, SDebugInfo, empty_fn_debug,
-    empty_debug_info, build_ssa, build_ssa_full, build_ssa_full_prepared, format_ssa};
+    empty_debug_info, build_ssa, build_ssa_full, build_ssa_full_prepared, format_ssa,
+    verify_no_panic_with_names};
 use crate::stage2::ssa::opt::{opt_sprog, opt_sprog_for_llvm};
 use crate::stage2::native::opt::{prepare_module_base};
 use crate::stage2::cuda::{emit_ptx_module as ptx_mod};
@@ -468,15 +469,42 @@ fn finish_front_c(
 fn rf_sb(p: &str, l: &str, pl: Bool, sb: Bool) -> FrontRes / {FileRead, FileList, Clock} {
     let (t0, src) = (monotonic(), load(p, l)); finish_front(p, src, t0, pl, sb)
 }
+fn source_has_no_panic(p: &Source) -> Bool {
+    any_of(p.files.len()) {
+        f =>
+            if(p.files[f].library) { false } else {
+                let t = &p.files[f].tree;
+                any_of(t.nodes.len()) {
+                    n =>
+                        t.nodes[n].kind == Kind::Attr and { not(own_has_text(t, n, "::")) }
+                            and { own_has_text(t, n, "no_panic") }
+                }
+            }
+    }
+}
+
+fn verify_front_no_panic(fr: &mut FrontResult, lib_mode: Bool) -> Result<(), String> {
+    if(not(source_has_no_panic(&fr.source))) { return(Ok(()), @verify_front_no_panic) };
+    let mut dout = lower_direct_opts(&mut fr.source, &mut fr.cx, lib_mode);
+    if(not(dout.error.is_empty())) { return(Err(dout.error), @verify_front_no_panic) };
+    let _ = build_ssa_full(&mut dout.program, &dout.ctors, lib_mode, false, true) else {
+        e => return(Err(e), @verify_front_no_panic)
+    };
+    Ok(())
+}
+
 pub fn check_only_cached_fmt_sandbox(
     p: &str, l: &str, lm: Bool, pl: Bool, fc: &str, sb: Bool
 ) -> Result<CheckStats, String> / {FileRead, FileWrite, FileList, Clock} {
     let t0 = monotonic(); let src = if(fc.is_empty()) { load(p, l) } else { load_cached(p, l, fc) };
-    let fr = finish_front_c(p, src, t0, fc, pl, true, sb) else {
+    let mut fr = finish_front_c(p, src, t0, fc, pl, true, sb) else {
         e => @check_only_cached_fmt_sandbox(Err(e))
     };
     if(not(lm) and { not(has_root_main(&fr.source)) }) {
         @check_only_cached_fmt_sandbox(Err("" + p + ": the program has no `main` function"))
+    };
+    verify_front_no_panic(&mut fr, lm) else {
+        e => @check_only_cached_fmt_sandbox(Err(e))
     };
     let mut sp: Vec<String> = Vec::new();
     for(0..fr.source.files.len()) {
@@ -500,11 +528,14 @@ pub fn check_only_cached_fmt(
 pub fn check_only_fmt_sandbox(
     p: &str, l: &str, lm: Bool, pl: Bool, sb: Bool
 ) -> Result<i64, String> / {FileRead, FileList, Clock} {
-    let fr = rf_sb(p, l, pl, sb) else { e => @check_only_fmt_sandbox(Err(e)) };
+    let mut fr = rf_sb(p, l, pl, sb) else { e => @check_only_fmt_sandbox(Err(e)) };
     if(not(lm) and { not(has_root_main(&fr.source)) }) {
         Err("" + p + ": the program has no `main` function")
     }
-    else { Ok((monotonic() - fr.t0) / 1000000) }
+    else {
+        verify_front_no_panic(&mut fr, lm) else { e => @check_only_fmt_sandbox(Err(e)) };
+        Ok((monotonic() - fr.t0) / 1000000)
+    }
 }
 pub fn check_only_fmt(
     p: &str, l: &str, lm: Bool, pl: Bool
@@ -1045,7 +1076,11 @@ pub fn emit_x86_native_timed(
     let mut sp = build_ssa_full(&mut c.program, &c.ctors, lm, false, false) else {
         e => @emit_x86_native_timed(Err(e))
     };
-    let t1 = monotonic(); opt_sprog(&mut sp); let t2 = monotonic();
+    let t1 = monotonic(); opt_sprog(&mut sp);
+    verify_no_panic_with_names(&sp, &c.program.names) else {
+        e => @emit_x86_native_timed(Err(e))
+    };
+    let t2 = monotonic();
     let obj = emit_x86_sprog(&sp, lm) else { e => @emit_x86_native_timed(Err(e)) };
     Ok((obj, (t1 - t0) / 1000000, (t2 - t1) / 1000000, (monotonic() - t2) / 1000000))
 }

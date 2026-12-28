@@ -1679,11 +1679,11 @@ fn attr_cls(n: &str, a: &str) -> (i64, Bool) {
     let ha = a.len() > 0;
     let bare0 = [
         "gpu_kernel", "spirv_compute", "spirv_vertex", "spirv_fragment", "fast_math",
-        "ftz", "uniform", "uniform_switch", "nounroll", "threaded", "nothreaded"
+        "ftz", "uniform", "uniform_switch", "nounroll", "threaded", "nothreaded", "no_panic"
     ];
     let arg0 = ["launch_bounds", "smem", "reqntid", "maxnreg", "readonly"];
     if(n == "fallback" or { n == "prelude" }
-        or { not(ha) and { any_of(11) { i => bare0[i] == n } } }
+        or { not(ha) and { any_of(12) { i => bare0[i] == n } } }
         or { ha and { any_of(5) { i => arg0[i] == n } } }) { (0, true) }
     else if(n == "intrinsic") { (1, true) }
     else if(n == "lang") { (2, ha) }
@@ -1713,8 +1713,12 @@ fn attributed_body(p: &mut P) -> (Gk, Bool) {
     if(ns) { return(if(inner) { (Gk::Other, false) } else { item_group(p) }, @attributed_body) };
     if(inner) {
         let n = stx(p, na);
-        if(n != "no_std" and { n != "no_implicit_prelude" }) {
-            fs(p, "`#![" + n + "]` is not known: `#![no_std]` and `#![no_implicit_prelude]` are")
+        if(n != "no_std" and { n != "no_implicit_prelude" } and { n != "no_panic" }) {
+            fs(
+                p,
+                "`#![" + n
+                    + "]` is not known: `#![no_std]`, `#![no_implicit_prelude]` and `#![no_panic]` are"
+            )
         };
         return((Gk::Other, false), @attributed_body)
     };

@@ -1,0 +1,12 @@
+// Negative test: file-level #![no_panic] rejects unchecked arithmetic.
+#![no_panic]
+
+#[inline(never)]
+fn unsafe_sum(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn main() {
+    let _ = unsafe_sum(3i64, 4i64);
+    ()
+}

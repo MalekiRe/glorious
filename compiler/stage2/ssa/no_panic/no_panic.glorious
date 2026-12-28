@@ -1,0 +1,357 @@
+// Stage-2 post-optimization SSA `#[no_panic]` verifier (`stage2::ssa::no_panic`).
+//
+// Statically verifies that every function marked `#[no_panic]` (or inside a
+// `#![no_panic]` module/file) cannot panic, trap, abort, or perform infallible
+// heap allocation — directly or transitively across its monomorphized call graph.
+
+use std::vec::{Vec};
+use crate::stage2::ssa::ir::{SNO, SOp, STerm, SFn, SProg};
+
+struct DirectTrap {
+    kind: String,
+    loc: String
+}
+
+fn static_bytes_to_string(sp: &SProg, sid: usize) -> String {
+    if(sid == SNO or { sid >= sp.statics.len() }) { return(String::new(), @static_bytes_to_string) };
+    let bs = &sp.statics[sid];
+    let mut out = String::with_capacity(bs.len());
+    for(0..bs.len()) {
+        i =>
+            let b = bs[i];
+            if(b != 0u8) { out.push(char(b as i64) else { '?' }) };
+    };
+    out
+}
+
+fn def_const_int(f: &SFn, val: usize) -> Option<i64> {
+    for(0..f.insts.len()) {
+        i =>
+            let inst = f.insts[i];
+            if(not(inst.dead) and { inst.res == val }) {
+                match(inst.op) {
+                    SOp::ConstInt(k) => return(Some(k), @def_const_int),
+                    _ => ()
+                }
+            };
+    };
+    None
+}
+
+fn def_static_str(sp: &SProg, f: &SFn, val: usize) -> String {
+    for(0..f.insts.len()) {
+        i =>
+            let inst = f.insts[i];
+            if(not(inst.dead) and { inst.res == val }) {
+                match(inst.op) {
+                    SOp::StaticAddr(sid) => return(static_bytes_to_string(sp, sid), @def_static_str),
+                    _ => ()
+                }
+            };
+    };
+    String::new()
+}
+
+fn checked_bin_reason(k: usize) -> &'static str {
+    if(k == 0) { "checked unsigned addition overflow" }
+    else if(k == 1) { "checked signed addition overflow" }
+    else if(k == 2) { "checked unsigned subtraction overflow" }
+    else if(k == 3) { "checked signed subtraction overflow" }
+    else if(k == 4) { "checked unsigned multiplication overflow" }
+    else if(k == 5) { "checked signed multiplication overflow" }
+    else { "checked integer arithmetic overflow" }
+}
+
+fn panic_code_reason(code: i64) -> &'static str {
+    if(code == 1i64) { "integer division by zero" }
+    else if(code == 2i64) { "integer remainder by zero" }
+    else if(code == 3i64) { "integer division overflow" }
+    else if(code == 4i64) { "integer addition overflow" }
+    else if(code == 5i64) { "integer subtraction overflow" }
+    else if(code == 6i64) { "integer multiplication overflow" }
+    else if(code == 7i64) { "bit shift overflow" }
+    else if(code == 8i64) { "negative bit shift" }
+    else if(code == 9i64) { "narrowing integer cast overflow" }
+    else { "runtime panic (`glo3_panic_code`)" }
+}
+
+fn trap_loc(sp: &SProg, f: &SFn, asp_start: usize, asp_len: usize, arg_idx: usize, loc_sid: usize) -> String {
+    if(asp_len > arg_idx) {
+        let arg_loc = def_static_str(sp, f, f.args[asp_start + arg_idx]);
+        if(not(arg_loc.is_empty())) { return(arg_loc, @trap_loc) };
+    };
+    static_bytes_to_string(sp, loc_sid)
+}
+
+fn classify_ext_trap(sp: &SProg, f: &SFn, nm: &str, asp_start: usize, asp_len: usize, loc_sid: usize) -> Option<DirectTrap> {
+    if(nm == "glo3_panic_code") {
+        let reason = if(asp_len >= 1) {
+            match(def_const_int(f, f.args[asp_start])) {
+                Some(code) => String::from(panic_code_reason(code)),
+                None => String::from("runtime panic (`glo3_panic_code`)")
+            }
+        } else { String::from("runtime panic (`glo3_panic_code`)") };
+        Some(DirectTrap { kind: reason, loc: trap_loc(sp, f, asp_start, asp_len, 1, loc_sid) })
+    } else if(nm == "glo3_panic_oob") {
+        Some(DirectTrap {
+            kind: String::from("index out of bounds panic"),
+            loc: trap_loc(sp, f, asp_start, asp_len, 0, loc_sid)
+        })
+    } else if(nm == "glo3_panic_at") {
+        Some(DirectTrap {
+            kind: String::from("explicit panic (`glo3_panic_at`)"),
+            loc: trap_loc(sp, f, asp_start, asp_len, 0, loc_sid)
+        })
+    } else if(nm == "glo3_wrong") {
+        Some(DirectTrap {
+            kind: String::from("runtime trap (`glo3_wrong`)"),
+            loc: static_bytes_to_string(sp, loc_sid)
+        })
+    } else if(nm == "wasm_trap") {
+        Some(DirectTrap {
+            kind: String::from("explicit abort / panic"),
+            loc: static_bytes_to_string(sp, loc_sid)
+        })
+    } else if(nm == "abort") {
+        Some(DirectTrap {
+            kind: String::from("process abort (`abort`)"),
+            loc: static_bytes_to_string(sp, loc_sid)
+        })
+    } else if(nm == "glo3_alloc" or { nm == "glo3_alloc_zeroed" }) {
+        Some(DirectTrap {
+            kind: "infallible heap allocation (`" + nm + "`)",
+            loc: static_bytes_to_string(sp, loc_sid)
+        })
+    } else if(nm == "glo3_realloc" or { nm == "glo3_realloc_unset" }) {
+        Some(DirectTrap {
+            kind: "infallible heap reallocation (`" + nm + "`)",
+            loc: static_bytes_to_string(sp, loc_sid)
+        })
+    } else if(nm == "glo3_env_alloc") {
+        Some(DirectTrap {
+            kind: String::from("infallible closure allocation (`glo3_env_alloc`)"),
+            loc: static_bytes_to_string(sp, loc_sid)
+        })
+    } else {
+        None
+    }
+}
+
+fn reachable_blocks(f: &SFn) -> Vec<Bool> {
+    let nb = f.blocks.len();
+    let mut reach = Vec::filled(nb, false);
+    if(nb == 0) { return(reach, @reachable_blocks) };
+    let mut work: Vec<usize> = Vec::with_capacity(nb);
+    reach[0] = true;
+    Vec::push(&mut work, 0usize);
+    let mut head = 0usize;
+    while({ head < work.len() }) {
+        let bi = work[head];
+        head = head + 1;
+        match(f.blocks[bi].term) {
+            STerm::Unreachable => (),
+            STerm::Ret(_) => (),
+            STerm::RetMulti(_) => (),
+            STerm::Br(dst, _) =>
+                if(dst < nb and { not(reach[dst]) }) {
+                    reach[dst] = true;
+                    Vec::push(&mut work, dst)
+                };,
+            STerm::CondBr(_, tbb, _, fbb, _) =>
+                if(tbb < nb and { not(reach[tbb]) }) {
+                    reach[tbb] = true;
+                    Vec::push(&mut work, tbb)
+                };
+                if(fbb < nb and { not(reach[fbb]) }) {
+                    reach[fbb] = true;
+                    Vec::push(&mut work, fbb)
+                };,
+            STerm::Switch(_, def_bb, _, cases_sp) =>
+                if(def_bb < nb and { not(reach[def_bb]) }) {
+                    reach[def_bb] = true;
+                    Vec::push(&mut work, def_bb)
+                };
+                for(0..cases_sp.len) {
+                    k =>
+                        let cbb = f.sw_cases[cases_sp.start + k].1;
+                        if(cbb < nb and { not(reach[cbb]) }) {
+                            reach[cbb] = true;
+                            Vec::push(&mut work, cbb)
+                        };
+                }
+        }
+    };
+    reach
+}
+
+fn sfn_display_name(f: &SFn, core_names: &Vec<String>) -> String {
+    if(f.core_id < core_names.len() and { not(core_names[f.core_id].is_empty()) }) {
+        clone(&core_names[f.core_id])
+    } else if(not(f.dbg_name.is_empty())) {
+        clone(&f.dbg_name)
+    } else if(not(f.export_sym.is_empty())) {
+        clone(&f.export_sym)
+    } else if(not(f.sym_name.is_empty())) {
+        clone(&f.sym_name)
+    } else {
+        clone(&f.name)
+    }
+}
+
+pub fn verify_no_panic_with_names(sp: &SProg, core_names: &Vec<String>) -> Result<(), String> {
+    let nf = sp.fns.len();
+    if(not(any_of(nf) { i => sp.fns[i].no_panic })) {
+        return(Ok(()), @verify_no_panic_with_names)
+    };
+
+    let mut direct_trap: Vec<Option<DirectTrap>> = Vec::with_capacity(nf);
+    let mut callers: Vec<Vec<usize>> = Vec::with_capacity(nf);
+    for(0..nf) {
+        _ =>
+            Vec::push(&mut direct_trap, None);
+            Vec::push(&mut callers, Vec::new())
+    };
+
+    for(0..nf) {
+        fi =>
+            let f = &sp.fns[fi];
+            let nb = f.blocks.len();
+            if(nb > 0) {
+                let reach = reachable_blocks(f);
+                for(0..nb) {
+                    bi =>
+                        if(reach[bi]) {
+                            let insts = &f.blocks[bi].insts;
+                            for(0..insts.len()) {
+                                ki =>
+                                    let inst = f.insts[insts[ki]];
+                                    if(not(inst.dead)) {
+                                        match(inst.op) {
+                                            SOp::Call(cid, _) =>
+                                                if(cid < nf and { cid != fi }) {
+                                                    Vec::push(&mut callers[cid], fi)
+                                                };,
+                                            SOp::CheckedBin(k, _, _) =>
+                                                if(direct_trap[fi].is_none()) {
+                                                    direct_trap[fi] = Some(DirectTrap {
+                                                        kind: String::from(checked_bin_reason(k)),
+                                                        loc: static_bytes_to_string(sp, inst.loc_sid)
+                                                    })
+                                                };,
+                                            SOp::Alloc(_, _) =>
+                                                if(direct_trap[fi].is_none()) {
+                                                    direct_trap[fi] = Some(DirectTrap {
+                                                        kind: String::from("infallible heap allocation (`SOp::Alloc`)"),
+                                                        loc: static_bytes_to_string(sp, inst.loc_sid)
+                                                    })
+                                                };,
+                                            SOp::Realloc(_, _, _) =>
+                                                if(direct_trap[fi].is_none()) {
+                                                    direct_trap[fi] = Some(DirectTrap {
+                                                        kind: String::from("infallible heap reallocation (`SOp::Realloc`)"),
+                                                        loc: static_bytes_to_string(sp, inst.loc_sid)
+                                                    })
+                                                };,
+                                            SOp::CallInd(_, _) =>
+                                                if(direct_trap[fi].is_none()) {
+                                                    direct_trap[fi] = Some(DirectTrap {
+                                                        kind: String::from("indirect call (`SOp::CallInd`, target cannot be statically verified as `#[no_panic]`)"),
+                                                        loc: static_bytes_to_string(sp, inst.loc_sid)
+                                                    })
+                                                };,
+                                            SOp::CallExt(eid, asp) =>
+                                                if(direct_trap[fi].is_none()
+                                                    and { eid < sp.ext_names.len() }) {
+                                                    let nm = sp.ext_names[eid].as_str();
+                                                    if(classify_ext_trap(
+                                                        sp,
+                                                        f,
+                                                        nm,
+                                                        asp.start,
+                                                        asp.len,
+                                                        inst.loc_sid
+                                                    )) {
+                                                        trap => direct_trap[fi] = Some(trap)
+                                                    }
+                                                };,
+                                            _ => ()
+                                        }
+                                    };
+                            }
+                        };
+                }
+            };
+    };
+
+    // Transitive reverse-call-graph BFS fixed point from directly panicking functions.
+    let mut can_panic = Vec::filled(nf, false);
+    let mut next_callee = Vec::filled(nf, SNO);
+    let mut queue: Vec<usize> = Vec::new();
+    for(0..nf) {
+        fi =>
+            if(direct_trap[fi].is_some()) {
+                can_panic[fi] = true;
+                Vec::push(&mut queue, fi)
+            };
+    };
+
+    let mut head = 0usize;
+    while({ head < queue.len() }) {
+        let callee = queue[head];
+        head = head + 1;
+        let cs = &callers[callee];
+        for(0..cs.len()) {
+            j =>
+                let caller = cs[j];
+                if(not(can_panic[caller])) {
+                    can_panic[caller] = true;
+                    next_callee[caller] = callee;
+                    Vec::push(&mut queue, caller)
+                };
+        }
+    };
+
+    let mut errs = String::new();
+    let mut n_errs = 0usize;
+    for(0..nf) {
+        fi =>
+            if(sp.fns[fi].no_panic and { can_panic[fi] }) {
+                if(n_errs > 0) { errs.push_str("\n") };
+                n_errs = n_errs + 1;
+                let root_name = sfn_display_name(&sp.fns[fi], core_names);
+                let mut chain = clone(&root_name);
+                let mut cur = fi;
+                let mut steps = 0usize;
+                while({ next_callee[cur] != SNO and { steps < nf } }) {
+                    cur = next_callee[cur];
+                    steps = steps + 1;
+                    chain.push_str(" -> ");
+                    let cname = sfn_display_name(&sp.fns[cur], core_names);
+                    chain.push_str(cname.as_str())
+                };
+                errs.push_str("error[no_panic]: `#[no_panic]` function `");
+                errs.push_str(root_name.as_str());
+                errs.push_str("` may panic\n");
+                if(direct_trap[cur].as_ref()) {
+                    trap =>
+                        errs.push_str("  reason: ");
+                        errs.push_str(trap.kind.as_str());
+                        errs.push_str("\n");
+                        if(not(trap.loc.is_empty())) {
+                            errs.push_str("  at: ");
+                            errs.push_str(trap.loc.as_str());
+                            errs.push_str("\n")
+                        };
+                };
+                errs.push_str("  call chain: ");
+                errs.push_str(chain.as_str())
+            };
+    };
+
+    if(n_errs > 0) { Err(errs) } else { Ok(()) }
+}
+
+pub fn verify_no_panic(sp: &SProg) -> Result<(), String> {
+    let empty_names: Vec<String> = Vec::new();
+    verify_no_panic_with_names(sp, &empty_names)
+}

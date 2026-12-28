@@ -229,6 +229,7 @@ pub const HINT_UNIFORM: usize = 16;
 pub const HINT_NOUNROLL: usize = 32;
 pub const HINT_THREADED: usize = 64;
 pub const HINT_NOTHREADED: usize = 128;
+pub const HINT_NO_PANIC: usize = 256;
 pub const GPU_FLAG_FTZ: usize = 1;
 pub const GPU_FLAG_UNIFORM: usize = 2;
 pub const GPU_FLAG_NOUNROLL: usize = 4;

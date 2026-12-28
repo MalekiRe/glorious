@@ -1969,6 +1969,9 @@ fn lower_to_ssa_prepared_opts(
                     if(int_and(sg.inline_hint, 128usize) != 0) {
                         sf.gpu_flags = int_or(sf.gpu_flags, 16usize)
                     };
+                    if(int_and(sg.inline_hint, 256usize) != 0) {
+                        sf.no_panic = true
+                    };
                     // Automatically propagate Glorious `&T` (`readonly noalias`) /
                     // `&mut T` (`noalias`) borrow knowledge to GPU pointer masks!
                     let p_an = if(sg.attrs.len < sg.params.len) { sg.attrs.len }

@@ -1,0 +1,16 @@
+// Positive test: file-level #![no_panic] inner attribute.
+#![no_panic]
+
+fn add_wrap(a: u64, b: u64) -> u64 {
+    a.wrapping_add(b)
+}
+
+fn checked_step(a: i64, b: i64) -> Option<i64> {
+    a.checked_add(b) and { s => s.checked_sub(1i64) }
+}
+
+fn main() {
+    let x = add_wrap(10u64, 20u64);
+    let y = checked_step(5i64, 6i64) else { 0i64 };
+    if(x == 30u64 and { y == 10i64 }) { () } else { () }
+}

@@ -13,15 +13,15 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{Clock, monotonic, run_host, env};
 use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Pat, Laid, Lay, Tm, Clause,
-    Sig, CExport, EXP_C, INLINE_ALWAYS, INLINE_NEVER, tm_next, GPU_F32_SQRT, GPU_F32_RSQRT,
-    GPU_F32_RCP, GPU_F32_ABS, GPU_F32_MIN, GPU_F32_MAX, GPU_POPC_U32, GPU_PACK_F16X2,
-    GPU_UNPACK_F16X2_LO, GPU_UNPACK_F16X2_HI, GPU_F16X2_ADD, GPU_F16X2_SUB, GPU_F16X2_MUL,
-    GPU_F16X2_FMA};
+    Sig, CExport, EXP_C, INLINE_ALWAYS, INLINE_NEVER, HINT_NO_PANIC, tm_next, GPU_F32_SQRT,
+    GPU_F32_RSQRT, GPU_F32_RCP, GPU_F32_ABS, GPU_F32_MIN, GPU_F32_MAX, GPU_POPC_U32,
+    GPU_PACK_F16X2, GPU_UNPACK_F16X2_LO, GPU_UNPACK_F16X2_HI, GPU_F16X2_ADD, GPU_F16X2_SUB,
+    GPU_F16X2_MUL, GPU_F16X2_FMA};
 use crate::stage2::native::analysis::{NO, bm2_has, sig_of, drop_of, clause_at, get_bool, walk_anf,
     fn_size, refs, laids_vec, caps_of};
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, SInst, STerm, SFn, SProg, MemEffect,
     SCallLoc, SDbgField, SDbgType, SFnDebug, SDebugInfo, sty_eq, sty_bytes, i64_bits,
-    build_ssa_full, build_ssa_full_prepared};
+    build_ssa_full, build_ssa_full_prepared, verify_no_panic_with_names};
 use crate::stage2::ssa::full::{FullProg, FullProgState, SelectiveSsaResult, prepare_full_prog_state,
     lower_selective_to_ssa, lower_full_to_ssa_debug};
 use crate::stage2::ssa::opt::{opt_sprog_for_llvm, opt_sprog_selective};
@@ -3335,6 +3335,9 @@ pub fn module_ssa_bc_shards_opts(
 ) -> Result<Vec<Vec<u8>>, String> {
     module_ssa_bc_shards_target(p, ctors, n_shards, lib_mode, raw_exports, "")
 }
+fn has_no_panic_core(p: &Program) -> Bool {
+    any_of(p.sigs.len()) { i => int_and(p.sigs[i].inline_hint, HINT_NO_PANIC) != 0 }
+}
 pub fn module_ssa_bc_shards_target(
     p: &mut Program, ctors: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool,
     target: &str
@@ -3343,6 +3346,9 @@ pub fn module_ssa_bc_shards_target(
         Err(e) => Err(e),
         Ok(mut sp) =>
             opt_sprog_for_llvm(&mut sp);
+            verify_no_panic_with_names(&sp, &p.names) else {
+                e => return(Err(e), @module_ssa_bc_shards_target)
+            };
             Ok(emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, 3usize))
     }
 }
@@ -3382,6 +3388,9 @@ pub fn module_ssa_bc_shards_opt_with_sp(
             if(dbg.enabled) {
                 attach_debug_info_to_sprog(p, &mut sp, dbg); opt_sprog_for_llvm(&mut sp)
             } else { if(opt_level > 0) { opt_sprog_for_llvm(&mut sp) }; };
+            verify_no_panic_with_names(&sp, &p.names) else {
+                e => return(Err(e), @module_ssa_bc_shards_opt_with_sp)
+            };
             let shs = emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level);
             Ok((shs, if(keep_sp) { Some(sp) } else { None }))
     }
@@ -3870,6 +3879,9 @@ fn finish_single_shard_plan(
         Err(e) => Err(e),
         Ok(mut sp) =>
             if(opt_level > 0) { opt_sprog_for_llvm(&mut sp) };
+            verify_no_panic_with_names(&sp, &p.names) else {
+                e => return(Err(e), @finish_single_shard_plan)
+            };
             let mut shs = emit_sprog_bc_shards_full(&sp, &p.names, 1, target, opt_level);
             let bc = if(shs.len() > 0) { replace(&mut shs[0], Vec::new()) } else { Vec::new() };
             let (tr, _) = target_bc_meta(target);
@@ -4052,7 +4064,7 @@ pub fn plan_ssa_bc_shards(
             if(cap > n_live) { n_live } else { cap }
         }
     };
-    if(eff <= 1) {
+    if(eff <= 1 or { has_no_panic_core(p) }) {
         let (all_need, no_lazy, no_sh) = (clone(&is_live), Vec::new(), Vec::new());
         let dummy_syms = map_n(nf) { _ => String::new() };
         let sel = lower_selective_to_ssa(
@@ -4061,6 +4073,9 @@ pub fn plan_ssa_bc_shards(
         ) else { e => return(Err(e), @plan_ssa_bc_shards) };
         let mut sp = sel.sp;
         if(opt_level > 0) { opt_sprog_for_llvm(&mut sp) };
+        verify_no_panic_with_names(&sp, &p.names) else {
+            e => return(Err(e), @plan_ssa_bc_shards)
+        };
         let mut shs = emit_sprog_bc_shards_full(&sp, &p.names, 1, target, opt_level);
         let bc = if(shs.len() > 0) { replace(&mut shs[0], Vec::new()) } else { Vec::new() };
         return(
@@ -4389,6 +4404,9 @@ pub fn emit_dirty_ssa_bc_shards(
             };
     };
     if(plan.opt_level > 0) { opt_sprog_selective(&mut sp, &ext_ref, plan.live_core.len()) };
+    verify_no_panic_with_names(&sp, &p.names) else {
+        e => return(Err(e), @emit_dirty_ssa_bc_shards)
+    };
     let hp_mode = is_llvm_hotpatch_triple(plan.triple.as_str()) and { sp.has_main }
         and { hotpatch_active_for_count(plan.live_core.len()) };
     let patchable_fns = if(hp_mode) {

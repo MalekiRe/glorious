@@ -1,0 +1,12 @@
+// Negative test: direct unchecked '+' inside #[no_panic] must be rejected.
+
+#[no_panic]
+#[inline(never)]
+fn bad_add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn main() {
+    let _ = bad_add(1i64, 2i64);
+    ()
+}

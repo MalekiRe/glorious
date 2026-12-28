@@ -1,0 +1,12 @@
+// Negative test: direct abort() inside #[no_panic] must be rejected.
+
+#[no_panic]
+#[inline(never)]
+fn bad_abort(x: i64) -> i64 {
+    if(x < 0i64) { abort("negative input") } else { x }
+}
+
+fn main() {
+    let _ = bad_abort(42i64);
+    ()
+}
