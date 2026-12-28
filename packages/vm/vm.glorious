@@ -1,0 +1,1054 @@
+// `vm::vm` — Standalone, Zero-`unsafe`, Fuel-Metered ABI-3 Glorious Bytecode (`GBC1`)
+// Register Virtual Machine with Monomorphized `GbcHost` Dispatch & Atomic `hot_swap`.
+
+use std::intrinsics::{int_and, int_or, int_xor, int_shl, int_shr, int_wrapping_add,
+    int_wrapping_mul, f64_sqrt};
+use std::vec::{Vec};
+use super::math::{sin, cos, tan, abs_f32, sqrt_f32, min_f32, max_f32, floor_f32, ceil_f32};
+use super::module::{GBC_NONE_U32, TY_I1, OP_ADD_IMM_I64, OP_SUB_IMM_I64,
+    OP_MUL_IMM_I64, OP_ADD_I64, OP_SUB_I64, OP_ADD_F32, OP_SUB_F32, OP_MUL_F32, OP_LOAD_FIELD,
+    OP_STORE_FIELD, OP_SLOT_ADD_IMM_I64, OP_LOAD_INDEXED, OP_STORE_INDEXED, OP_SREM_IMM_I64,
+    OP_ADD_IMM_F32, TERM_CMP_BR_LT_I64, TERM_CMP_BR_LE_I64, TERM_CMP_BR_EQ_I64, TERM_CMP_BR_NE_I64,
+    TERM_CMP_BR_ULT_I64, ty_byte_width, eval_bin, eval_cmp, eval_cast, GbcInst, GbcFn, GbcModule};
+use super::mem::{GBC_MAX_HEAP_BYTES, GbcMem, u64_of_i64, i64_of_u64, mask_for_ty, sign_extend_u64,
+    f32_from_u64, u64_from_f32};
+
+pub const GBC_DEFAULT_FUEL: u64 = 250000u64;
+pub const GBC_MAX_CALL_DEPTH: usize = 32usize;
+const FN_REGION_TAG: u64 = 2147483648u64; // 0x8000_0000 -> function pointer tag
+
+pub struct GbcLimits {
+    pub max_fuel: u64,
+    pub max_call_depth: usize,
+    pub max_heap_bytes: usize
+}
+impl Use<[0, *]> for GbcLimits {}
+
+impl GbcLimits {
+    /// Conservative sandboxed defaults (250k fuel, 32 call frames, 4 MB heap).
+    pub fn default_limits() -> GbcLimits {
+        GbcLimits {
+            max_fuel: GBC_DEFAULT_FUEL,
+            max_call_depth: GBC_MAX_CALL_DEPTH,
+            max_heap_bytes: GBC_MAX_HEAP_BYTES
+        }
+    }
+
+    /// Trusted first-party limits (unbounded fuel & heap, deep 1024-frame call stack).
+    pub fn trusted() -> GbcLimits {
+        GbcLimits {
+            max_fuel: 0u64,
+            max_call_depth: 1024usize,
+            max_heap_bytes: 0usize
+        }
+    }
+}
+
+pub enum GbcStatus {
+    Success,
+    FuelExhausted,
+    StackOverflow,
+    HostTrap(u32),
+    RuntimeError
+}
+impl Use<[0, *]> for GbcStatus {}
+
+pub enum GbcHostError {
+    Trap(u32, String),
+    Runtime(String),
+    UnknownExtern(String)
+}
+
+pub trait GbcHost {
+    fn call_ext(
+        self: &mut Self,
+        mem: &mut GbcMem,
+        logs: &mut Vec<String>,
+        name: &str,
+        args: &Vec<u64>
+    ) -> Result<u64, GbcHostError>
+}
+
+pub struct NoopHost;
+impl Use<[0, *]> for NoopHost {}
+
+impl GbcHost for NoopHost {
+    fn call_ext(
+        self: &mut Self,
+        _mem: &mut GbcMem,
+        _logs: &mut Vec<String>,
+        name: &str,
+        _args: &Vec<u64>
+    ) -> Result<u64, GbcHostError> {
+        Err(GbcHostError::UnknownExtern(String::from(name)))
+    }
+}
+
+pub struct GbcRunResult {
+    pub value: u64,
+    pub status: GbcStatus,
+    pub error: String,
+    pub fuel_used: u64,
+    pub logs: Vec<String>
+}
+
+pub struct GbcVm {
+    pub mem: GbcMem,
+    pub static_ptrs: Vec<u64>,
+    pub global_ptrs: Vec<u64>,
+    pub tls_ptr: u64,
+    pub limits: GbcLimits,
+    pub fuel_limit: u64,
+    pub fuel_used: u64,
+    pub call_depth: usize,
+    pub logs: Vec<String>
+}
+
+impl GbcVm {
+    pub fn instantiate(module: &GbcModule) -> Result<GbcVm, String> {
+        GbcVm::instantiate_with_limits(module, GbcLimits::default_limits())
+    }
+
+    pub fn instantiate_with_limits(
+        module: &GbcModule,
+        limits: GbcLimits
+    ) -> Result<GbcVm, String> {
+        let mut mem = GbcMem::with_max_heap(limits.max_heap_bytes);
+        let mut static_ptrs: Vec<u64> = Vec::with_capacity(module.statics.len());
+        for(0usize..module.statics.len()) {
+            i => Vec::push(&mut static_ptrs, mem.alloc_static(&module.statics[i]));
+        };
+        let mut global_ptrs: Vec<u64> = Vec::with_capacity(module.global_sizes.len());
+        for(0usize..module.global_sizes.len()) {
+            i => {
+                let sz = if(module.global_sizes[i] == 0u32) { 8usize } else {
+                    module.global_sizes[i] as usize
+                };
+                let gp = mem.alloc_buf(sz, false) else {
+                    e => return(Err(e), @instantiate_with_limits)
+                };
+                Vec::push(&mut global_ptrs, gp);
+            }
+        };
+        let tls_ptr = mem.alloc_buf(128usize, false) else {
+            e => return(Err(e), @instantiate_with_limits)
+        };
+        Ok(GbcVm {
+            mem: mem,
+            static_ptrs: static_ptrs,
+            global_ptrs: global_ptrs,
+            tls_ptr: tls_ptr,
+            limits: limits,
+            fuel_limit: limits.max_fuel,
+            fuel_used: 0u64,
+            call_depth: 0usize,
+            logs: Vec::new()
+        })
+    }
+
+    pub fn read_global_u64(self: &Self, gidx: usize) -> u64 {
+        if(gidx >= self.global_ptrs.len()) { return(0u64, @read_global_u64) };
+        self.mem.load_word(self.global_ptrs[gidx], 8usize) else { _ => 0u64 }
+    }
+
+    pub fn write_global_u64(self: &mut Self, gidx: usize, val: u64) {
+        if(gidx < self.global_ptrs.len()) {
+            let _ = self.mem.store_word(self.global_ptrs[gidx], val, 8usize);
+        };
+    }
+
+    /// Atomically replace the running module while preserving overlapping globals `0..min(old, new)`.
+    pub fn hot_swap(self: &mut Self, new_module: &GbcModule) -> Result<usize, String> {
+        let mut next = GbcVm::instantiate_with_limits(new_module, self.limits) else {
+            e => return(Err(e), @hot_swap)
+        };
+        let n = if(self.global_ptrs.len() < next.global_ptrs.len()) {
+            self.global_ptrs.len()
+        } else {
+            next.global_ptrs.len()
+        };
+        let mut preserved = 0usize;
+        for(0usize..n) {
+            i => {
+                let old_ptr = self.global_ptrs[i];
+                let new_ptr = next.global_ptrs[i];
+                let old_len = self.mem.region_len(old_ptr);
+                let new_len = next.mem.region_len(new_ptr);
+                let copy_len = if(old_len < new_len) { old_len } else { new_len };
+                if(copy_len > 0usize) {
+                    if(self.mem.read_bytes(old_ptr, copy_len)) {
+                        bs => {
+                            if(next.mem.write_bytes(new_ptr, &bs).is_ok()) {
+                                preserved = preserved + 1usize;
+                            };
+                        }
+                    };
+                };
+            }
+        };
+        *self = next;
+        Ok(preserved)
+    }
+
+    /// Atomically replace the running module, copying globals according to `(old_idx, new_idx)` pairs.
+    pub fn hot_swap_mapped(
+        self: &mut Self,
+        new_module: &GbcModule,
+        mapping: &Vec<(usize, usize)>
+    ) -> Result<usize, String> {
+        let mut next = GbcVm::instantiate_with_limits(new_module, self.limits) else {
+            e => return(Err(e), @hot_swap_mapped)
+        };
+        let mut preserved = 0usize;
+        for(0usize..mapping.len()) {
+            mi => {
+                let (oi, ni) = mapping[mi];
+                if(oi < self.global_ptrs.len() and { ni < next.global_ptrs.len() }) {
+                    let old_ptr = self.global_ptrs[oi];
+                    let new_ptr = next.global_ptrs[ni];
+                    let old_len = self.mem.region_len(old_ptr);
+                    let new_len = next.mem.region_len(new_ptr);
+                    let copy_len = if(old_len < new_len) { old_len } else { new_len };
+                    if(copy_len > 0usize) {
+                        if(self.mem.read_bytes(old_ptr, copy_len)) {
+                            bs => {
+                                if(next.mem.write_bytes(new_ptr, &bs).is_ok()) {
+                                    preserved = preserved + 1usize;
+                                };
+                            }
+                        };
+                    };
+                };
+            }
+        };
+        *self = next;
+        Ok(preserved)
+    }
+
+    pub fn call_export<H: GbcHost>(
+        self: &mut Self,
+        module: &GbcModule,
+        sym: &str,
+        args: &Vec<u64>,
+        host: &mut H,
+        fuel_limit: u64
+    ) -> GbcRunResult {
+        let fid = module.find_export(sym) else {
+            return(
+                GbcRunResult {
+                    value: 0u64,
+                    status: GbcStatus::RuntimeError,
+                    error: String::from("exported function not found: ") + sym,
+                    fuel_used: 0u64,
+                    logs: Vec::new()
+                },
+                @call_export
+            )
+        };
+        self.call_fn_id(module, fid, args, host, fuel_limit)
+    }
+
+    pub fn call_export_pure(
+        self: &mut Self,
+        module: &GbcModule,
+        sym: &str,
+        args: &Vec<u64>,
+        fuel_limit: u64
+    ) -> GbcRunResult {
+        let mut host = NoopHost;
+        self.call_export(module, sym, args, &mut host, fuel_limit)
+    }
+
+    pub fn prepare_external_call(self: &mut Self, fuel_limit: u64) {
+        self.fuel_limit = fuel_limit;
+        self.fuel_used = 0u64;
+        self.call_depth = 0usize;
+        Vec::truncate(&mut self.logs, 0usize);
+    }
+
+    pub fn exec_ext_by_id<H: GbcHost>(
+        self: &mut Self,
+        module: &GbcModule,
+        ext_id: u32,
+        args: &Vec<u64>,
+        host: &mut H
+    ) -> Result<u64, (GbcStatus, String)> {
+        if(ext_id == 4294901761u32 and { args.len() >= 1usize }) {
+            let idx = args[0] as usize;
+            if(idx >= self.global_ptrs.len()) {
+                return(
+                    Err((GbcStatus::RuntimeError, String::from("invalid global idx"))),
+                    @exec_ext_by_id
+                )
+            };
+            return(Ok(self.global_ptrs[idx]), @exec_ext_by_id)
+        };
+        if(ext_id == 4294901762u32 and { args.len() >= 1usize }) {
+            let idx = args[0] as usize;
+            if(idx >= self.static_ptrs.len()) {
+                return(
+                    Err((GbcStatus::RuntimeError, String::from("invalid static idx"))),
+                    @exec_ext_by_id
+                )
+            };
+            return(Ok(self.static_ptrs[idx]), @exec_ext_by_id)
+        };
+        if(ext_id == 4294901763u32 and { args.len() >= 2usize }) {
+            let p = args[0];
+            let ty = args[1] as u8;
+            let w = ty_byte_width(ty);
+            return(
+                match(self.mem.load_word(p, w)) {
+                    Ok(v) => Ok(mask_for_ty(v, ty)),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_ext_by_id
+            )
+        };
+        if(ext_id == 4294901764u32 and { args.len() >= 3usize }) {
+            let p = args[0];
+            let v = args[1];
+            let ty = args[2] as u8;
+            let w = ty_byte_width(ty);
+            return(
+                match(self.mem.store_word(p, v, w)) {
+                    Ok(_) => Ok(0u64),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_ext_by_id
+            )
+        };
+        if(ext_id == 4294901765u32 and { args.len() >= 4usize }) {
+            let lr = self.mem.try_load_field(args[0], args[1] as usize, args[2] as usize);
+            if(lr.0) {
+                let ty = args[3] as u8;
+                return(Ok(if(ty == TY_I1) { int_and(lr.1, 1u64) } else { lr.1 }), @exec_ext_by_id)
+            } else {
+                return(
+                    Err((
+                        GbcStatus::RuntimeError,
+                        String::from("sandbox load out of bounds or null")
+                    )),
+                    @exec_ext_by_id
+                )
+            }
+        };
+        if(ext_id == 4294901766u32 and { args.len() >= 4usize }) {
+            if(self.mem.try_store_field(args[0], args[1] as usize, args[2], args[3] as usize)) {
+                return(Ok(0u64), @exec_ext_by_id)
+            } else {
+                return(
+                    Err((
+                        GbcStatus::RuntimeError,
+                        String::from("sandbox store out of bounds or readonly")
+                    )),
+                    @exec_ext_by_id
+                )
+            }
+        };
+        let eid = ext_id as usize;
+        if(eid >= module.ext_names.len()) {
+            return(Err((GbcStatus::RuntimeError, String::from("invalid ext id"))), @exec_ext_by_id)
+        };
+        let ename = String::as_str(&module.ext_names[eid]);
+        self.exec_ext(ename, args, host)
+    }
+
+    pub fn call_fn_id<H: GbcHost>(
+        self: &mut Self,
+        module: &GbcModule,
+        fid: usize,
+        args: &Vec<u64>,
+        host: &mut H,
+        fuel_limit: u64
+    ) -> GbcRunResult {
+        self.fuel_limit = fuel_limit;
+        self.fuel_used = 0u64;
+        self.call_depth = 0usize;
+        Vec::truncate(&mut self.logs, 0usize);
+        let r = self.exec_fn(module, fid, args, host);
+        let used = self.fuel_used;
+        let mut out_logs: Vec<String> = Vec::with_capacity(self.logs.len());
+        for(0usize..self.logs.len()) {
+            i => Vec::push(&mut out_logs, String::from(String::as_str(&self.logs[i])));
+        };
+        match(r) {
+            Ok(v) => GbcRunResult {
+                value: v,
+                status: GbcStatus::Success,
+                error: String::new(),
+                fuel_used: used,
+                logs: out_logs
+            },
+            Err((st, msg)) => GbcRunResult {
+                value: 0u64,
+                status: st,
+                error: msg,
+                fuel_used: used,
+                logs: out_logs
+            }
+        }
+    }
+
+    fn exec_fn<H: GbcHost>(
+        self: &mut Self,
+        module: &GbcModule,
+        fid: usize,
+        args: &Vec<u64>,
+        host: &mut H
+    ) -> Result<u64, (GbcStatus, String)> {
+        if(fid >= module.fns.len()) {
+            return(Err((GbcStatus::RuntimeError, String::from("invalid fn id"))), @exec_fn)
+        };
+        if(self.limits.max_call_depth > 0usize
+            and { self.call_depth >= self.limits.max_call_depth }) {
+            return(
+                Err((GbcStatus::StackOverflow, String::from("max call depth exceeded"))),
+                @exec_fn
+            )
+        };
+        self.call_depth = self.call_depth + 1usize;
+        let f = &module.fns[fid];
+        let mut regs: Vec<u64> = Vec::with_capacity(f.val_tys.len());
+        for(0usize..f.val_tys.len()) { _ => Vec::push(&mut regs, 0u64); };
+        for(0usize..f.params.len()) {
+            i => {
+                let pvid = f.params[i] as usize;
+                if(pvid < regs.len() and { i < args.len() }) { regs[pvid] = args[i]; };
+            }
+        };
+        let mut slots: Vec<u64> = Vec::with_capacity(f.slot_tys.len());
+        for(0usize..f.slot_tys.len()) { _ => Vec::push(&mut slots, 0u64); };
+        let mut fbufs: Vec<u64> = Vec::with_capacity(f.frame_sizes.len());
+        for(0usize..f.frame_sizes.len()) {
+            i => {
+                let sz = f.frame_sizes[i] as usize;
+                match(self.mem.alloc_buf(sz, false)) {
+                    Ok(p) => Vec::push(&mut fbufs, p),
+                    Err(e) => {
+                        for(0usize..fbufs.len()) { k => self.mem.free_region(fbufs[k]); };
+                        self.call_depth = self.call_depth - 1usize;
+                        return(Err((GbcStatus::RuntimeError, e)), @exec_fn)
+                    }
+                };
+            }
+        };
+
+        let mut blk_idx = 0usize;
+        let fuel_cap = self.fuel_limit;
+        let mut fuel_used = self.fuel_used;
+        let mut ret_res: Result<u64, (GbcStatus, String)> = Ok(0u64);
+        while({ blk_idx < f.blocks.len() }) {
+            let blk = &f.blocks[blk_idx];
+            // Execute block instructions with inlined fast register dispatch.
+            let mut failed = false;
+            let blen = blk.insts.len();
+            for(0usize..blen) {
+                ii => {
+                    let inst = &f.insts[blk.insts[ii] as usize];
+                    if(inst.dead) { continue() };
+                    if(fuel_cap > 0u64 and { fuel_used >= fuel_cap }) {
+                        ret_res = Err((
+                            GbcStatus::FuelExhausted,
+                            String::from("fuel exhausted")
+                        ));
+                        failed = true;
+                        break(())
+                    };
+                    fuel_used = fuel_used + 1u64;
+                    let op = inst.op;
+                    if(op == OP_LOAD_FIELD) {
+                        let lr = self.mem.try_load_field(
+                            regs[inst.a as usize], inst.imm as usize, inst.sub as usize
+                        );
+                        if(lr.0) {
+                            regs[inst.res as usize] = if(inst.ty == TY_I1) {
+                                int_and(lr.1, 1u64)
+                            } else { lr.1 };
+                        } else {
+                            ret_res = Err((
+                                GbcStatus::RuntimeError,
+                                String::from("sandbox load out of bounds or null")
+                            ));
+                            failed = true;
+                            break(())
+                        };
+                    } else if(op == OP_STORE_FIELD) {
+                        if(
+                            not(self.mem.try_store_field(
+                                regs[inst.a as usize],
+                                inst.imm as usize,
+                                regs[inst.b as usize],
+                                inst.sub as usize
+                            ))
+                        ) {
+                            ret_res = Err((
+                                GbcStatus::RuntimeError,
+                                String::from("sandbox store out of bounds or readonly")
+                            ));
+                            failed = true;
+                            break(())
+                        };
+                    } else if(op == OP_LOAD_INDEXED) {
+                        let boff = i64_of_u64(regs[inst.b as usize]);
+                        if(boff < 0i64) {
+                            ret_res = Err((
+                                GbcStatus::RuntimeError,
+                                String::from("sandbox indexed load negative offset")
+                            ));
+                            failed = true;
+                            break(())
+                        };
+                        let lr = self.mem.try_load_field(
+                            regs[inst.a as usize], boff as usize, inst.sub as usize
+                        );
+                        if(lr.0) {
+                            regs[inst.res as usize] = if(inst.ty == TY_I1) {
+                                int_and(lr.1, 1u64)
+                            } else { lr.1 };
+                        } else {
+                            ret_res = Err((
+                                GbcStatus::RuntimeError,
+                                String::from("sandbox indexed load out of bounds")
+                            ));
+                            failed = true;
+                            break(())
+                        };
+                    } else if(op == OP_STORE_INDEXED) {
+                        let boff = i64_of_u64(regs[inst.b as usize]);
+                        if(boff < 0i64 or {
+                            not(self.mem.try_store_field(
+                                regs[inst.a as usize],
+                                boff as usize,
+                                regs[inst.c as usize],
+                                inst.sub as usize
+                            ))
+                        }) {
+                            ret_res = Err((
+                                GbcStatus::RuntimeError,
+                                String::from("sandbox indexed store out of bounds")
+                            ));
+                            failed = true;
+                            break(())
+                        };
+                    } else if(op == OP_ADD_IMM_I64) {
+                        regs[inst.res as usize] = int_wrapping_add(regs[inst.a as usize], inst.imm);
+                    } else if(op == OP_SLOT_ADD_IMM_I64) {
+                        slots[inst.a as usize] = int_wrapping_add(slots[inst.a as usize], inst.imm);
+                    } else if(op == 11u8) {
+                        regs[inst.res as usize] = slots[inst.a as usize];
+                    } else if(op == 12u8) {
+                        slots[inst.a as usize] = regs[inst.b as usize];
+                    } else if(op == OP_ADD_I64) {
+                        regs[inst.res as usize] = int_wrapping_add(
+                            regs[inst.a as usize], regs[inst.b as usize]
+                        );
+                    } else if(op == OP_SUB_I64) {
+                        let nb = int_wrapping_add(
+                            int_xor(regs[inst.b as usize], 18446744073709551615u64), 1u64
+                        );
+                        regs[inst.res as usize] = int_wrapping_add(regs[inst.a as usize], nb);
+                    } else if(op == OP_SUB_IMM_I64) {
+                        let nb = int_wrapping_add(
+                            int_xor(inst.imm, 18446744073709551615u64), 1u64
+                        );
+                        regs[inst.res as usize] = int_wrapping_add(regs[inst.a as usize], nb);
+                    } else if(op == OP_MUL_IMM_I64) {
+                        regs[inst.res as usize] = int_wrapping_mul(regs[inst.a as usize], inst.imm);
+                    } else if(op == OP_SREM_IMM_I64) {
+                        let sa = i64_of_u64(regs[inst.a as usize]);
+                        let sb = i64_of_u64(inst.imm);
+                        regs[inst.res as usize] = u64_of_i64(sa % sb);
+                    } else if(op == OP_ADD_IMM_F32) {
+                        let fa = f32_from_u64(regs[inst.a as usize]);
+                        let fb = f32_from_u64(inst.imm);
+                        regs[inst.res as usize] = u64_from_f32(fa + fb);
+                    } else if(op == OP_ADD_F32) {
+                        let fa = f32_from_u64(regs[inst.a as usize]);
+                        let fb = f32_from_u64(regs[inst.b as usize]);
+                        regs[inst.res as usize] = u64_from_f32(fa + fb);
+                    } else if(op == OP_SUB_F32) {
+                        let fa = f32_from_u64(regs[inst.a as usize]);
+                        let fb = f32_from_u64(regs[inst.b as usize]);
+                        regs[inst.res as usize] = u64_from_f32(fa - fb);
+                    } else if(op == OP_MUL_F32) {
+                        let fa = f32_from_u64(regs[inst.a as usize]);
+                        let fb = f32_from_u64(regs[inst.b as usize]);
+                        regs[inst.res as usize] = u64_from_f32(fa * fb);
+                    } else if(op == 2u8 or { op == 3u8 } or { op == 4u8 }) {
+                        regs[inst.res as usize] = inst.imm;
+                    } else if(op == 1u8) {
+                        regs[inst.res as usize] = regs[inst.a as usize];
+                    } else if(op == 0u8) {} else {
+                        self.fuel_used = fuel_used;
+                        match(self.exec_inst(
+                            module, f, inst, &mut regs, &mut slots, &fbufs, host
+                        )) {
+                            Ok(val) => {
+                                fuel_used = self.fuel_used;
+                                if(inst.res != GBC_NONE_U32
+                                    and { (inst.res as usize) < regs.len() }) {
+                                    regs[inst.res as usize] = val;
+                                };
+                            },
+                            Err(e) => {
+                                fuel_used = self.fuel_used;
+                                ret_res = Err(e);
+                                failed = true;
+                                break(())
+                            }
+                        };
+                    };
+                }
+            };
+            if(failed) { break(()) };
+
+            // Execute block terminator (including fused compare-and-branch superterminators).
+            let term = blk.term;
+            if(term.tag >= TERM_CMP_BR_LT_I64 and { term.tag <= TERM_CMP_BR_ULT_I64 }) {
+                if(fuel_cap > 0u64 and { fuel_used >= fuel_cap }) {
+                    ret_res = Err((GbcStatus::FuelExhausted, String::from("fuel exhausted")));
+                    break(())
+                };
+                fuel_used = fuel_used + 1u64;
+                let va = regs[term.a as usize];
+                let vb = regs[term.d as usize];
+                let taken = if(term.tag == TERM_CMP_BR_LT_I64) {
+                    i64_of_u64(va) < i64_of_u64(vb)
+                } else if(term.tag == TERM_CMP_BR_LE_I64) {
+                    i64_of_u64(va) <= i64_of_u64(vb)
+                } else if(term.tag == TERM_CMP_BR_EQ_I64) {
+                    va == vb
+                } else if(term.tag == TERM_CMP_BR_NE_I64) {
+                    va != vb
+                } else {
+                    va < vb
+                };
+                blk_idx = if(taken) { term.b as usize } else { term.e as usize };
+            } else if(term.tag == 2u8) {
+                let dst = term.a as usize;
+                if(dst <= blk_idx and { blen == 0usize }) {
+                    if(fuel_cap > 0u64 and { fuel_used >= fuel_cap }) {
+                        ret_res = Err((GbcStatus::FuelExhausted, String::from("fuel exhausted")));
+                        break(())
+                    };
+                    fuel_used = fuel_used + 1u64;
+                };
+                if(term.c != 0u32) {
+                    apply_block_args(f, dst, term.b as usize, term.c as usize, &mut regs);
+                };
+                blk_idx = dst;
+            } else if(term.tag == 3u8) {
+                let cond = if((term.a as usize) < regs.len()) {
+                    int_and(regs[term.a as usize], 1u64) != 0u64
+                } else {
+                    false
+                };
+                if(cond) {
+                    let dst = term.b as usize;
+                    if(term.d != 0u32) {
+                        apply_block_args(f, dst, term.c as usize, term.d as usize, &mut regs);
+                    };
+                    blk_idx = dst;
+                } else {
+                    let dst = term.e as usize;
+                    if(term.g != 0u32) {
+                        apply_block_args(f, dst, term.f as usize, term.g as usize, &mut regs);
+                    };
+                    blk_idx = dst;
+                };
+            } else if(term.tag == 1u8) {
+                let rv = if(term.a != GBC_NONE_U32 and { (term.a as usize) < regs.len() }) {
+                    regs[term.a as usize]
+                } else {
+                    0u64
+                };
+                ret_res = Ok(rv);
+                break(())
+            } else if(term.tag == 4u8) {
+                let scrut = if((term.a as usize) < regs.len()) { regs[term.a as usize] }
+                else { 0u64 };
+                let cstart = term.e as usize;
+                let clen = term.f as usize;
+                let mut matched_blk: Option<usize> = None;
+                for(0usize..clen) {
+                    ci => {
+                        let k = cstart + ci;
+                        if(k < f.sw_vals.len() and { f.sw_vals[k] == scrut }) {
+                            matched_blk = Some(f.sw_blks[k] as usize);
+                        };
+                    }
+                };
+                match(matched_blk) {
+                    Some(dst) => blk_idx = dst,
+                    None => {
+                        let dst = term.b as usize;
+                        if(term.d != 0u32) {
+                            apply_block_args(f, dst, term.c as usize, term.d as usize, &mut regs);
+                        };
+                        blk_idx = dst;
+                    }
+                };
+            } else if(term.tag == 0u8) {
+                ret_res = Err((GbcStatus::RuntimeError, String::from("executed unreachable")));
+                break(())
+            } else {
+                ret_res = Err((GbcStatus::RuntimeError, String::from("invalid terminator")));
+                break(())
+            };
+        };
+
+        self.fuel_used = fuel_used;
+        // Auto-invalidate stack frame buffers on function return (prevents dangling stack escapes).
+        for(0usize..fbufs.len()) { k => self.mem.free_region(fbufs[k]); };
+        self.call_depth = self.call_depth - 1usize;
+        ret_res
+    }
+
+    fn exec_inst<H: GbcHost>(
+        self: &mut Self,
+        module: &GbcModule,
+        f: &GbcFn,
+        inst: &GbcInst,
+        regs: &mut Vec<u64>,
+        slots: &mut Vec<u64>,
+        fbufs: &Vec<u64>,
+        host: &mut H
+    ) -> Result<u64, (GbcStatus, String)> {
+        let op = inst.op;
+        if(op == 0u8) { return(Ok(0u64), @exec_inst) }; // Nop
+        if(op == 1u8) { return(Ok(regs[inst.a as usize]), @exec_inst) }; // Copy
+        if(op == 2u8 or { op == 3u8 } or { op == 4u8 }) { return(Ok(inst.imm), @exec_inst) };
+        if(op == 5u8) {
+            let va = regs[inst.a as usize];
+            let vb = regs[inst.b as usize];
+            return(
+                match(eval_bin(inst.sub as u8, inst.ty, va, vb)) {
+                    Ok(v) => Ok(v),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_inst
+            )
+        };
+        if(op == 6u8) {
+            let va = regs[inst.a as usize];
+            let vb = regs[inst.b as usize];
+            let csub = if(inst.sub <= 1u32) { 0u8 } else if(inst.sub <= 3u32) { 1u8 } else { 2u8 };
+            return(
+                match(eval_bin(csub, inst.ty, va, vb)) {
+                    Ok(v) => Ok(v),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_inst
+            )
+        };
+        if(op == 7u8) {
+            let aty = f.val_tys[inst.a as usize];
+            let va = regs[inst.a as usize];
+            let vb = regs[inst.b as usize];
+            return(Ok(if(eval_cmp(inst.sub as u8, aty, va, vb)) { 1u64 } else { 0u64 }), @exec_inst)
+        };
+        if(op == 8u8) {
+            let src_ty = f.val_tys[inst.a as usize];
+            let va = regs[inst.a as usize];
+            return(Ok(eval_cast(inst.sub as u8, src_ty, inst.ty, va)), @exec_inst)
+        };
+        if(op == 9u8) {
+            let cond = int_and(regs[inst.a as usize], 1u64) != 0u64;
+            return(
+                Ok(if(cond) { regs[inst.b as usize] } else { regs[inst.c as usize] }),
+                @exec_inst
+            )
+        };
+        if(op == 10u8) {
+            let a = f32_from_u64(regs[inst.a as usize]);
+            let b = f32_from_u64(regs[inst.b as usize]);
+            let c = f32_from_u64(regs[inst.c as usize]);
+            return(Ok(u64_from_f32(a * b + c)), @exec_inst)
+        };
+        if(op == 11u8) { return(Ok(slots[inst.a as usize]), @exec_inst) };
+        if(op == 12u8) {
+            slots[inst.a as usize] = regs[inst.b as usize];
+            return(Ok(0u64), @exec_inst)
+        };
+        if(op == 13u8) { return(Ok(fbufs[inst.a as usize]), @exec_inst) };
+        if(op == 14u8) {
+            let p = regs[inst.a as usize];
+            let off = sign_extend_u64(regs[inst.b as usize], f.val_tys[inst.b as usize]);
+            return(
+                match(GbcMem::ptr_add(p, off)) {
+                    Ok(np) => Ok(np),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_inst
+            )
+        };
+        if(op == 15u8 or { op == 28u8 }) {
+            let p = regs[inst.a as usize];
+            let w = ty_byte_width(inst.ty);
+            return(
+                match(self.mem.load_word(p, w)) {
+                    Ok(v) => Ok(mask_for_ty(v, inst.ty)),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_inst
+            )
+        };
+        if(op == 16u8 or { op == 29u8 }) {
+            let p = regs[inst.a as usize];
+            let v = regs[inst.b as usize];
+            let w = ty_byte_width(f.val_tys[inst.b as usize]);
+            return(
+                match(self.mem.store_word(p, v, w)) {
+                    Ok(_) => Ok(0u64),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_inst
+            )
+        };
+        if(op == 17u8) {
+            let dst = regs[inst.a as usize];
+            let src = regs[inst.b as usize];
+            let n = regs[inst.c as usize] as usize;
+            return(
+                match(self.mem.memcpy(dst, src, n)) {
+                    Ok(_) => Ok(0u64),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_inst
+            )
+        };
+        if(op == 18u8) {
+            let sz = regs[inst.a as usize] as usize;
+            return(
+                match(self.mem.alloc_buf(sz, true)) {
+                    Ok(p) => Ok(p),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_inst
+            )
+        };
+        if(op == 19u8) {
+            self.mem.free_region(regs[inst.a as usize]);
+            return(Ok(0u64), @exec_inst)
+        };
+        if(op == 20u8) {
+            let p = regs[inst.a as usize];
+            let nw = regs[inst.c as usize] as usize;
+            return(
+                match(self.mem.realloc_heap(p, nw)) {
+                    Ok(np) => Ok(np),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_inst
+            )
+        };
+        if(op == 21u8) {
+            let a = regs[inst.a as usize];
+            let b = regs[inst.b as usize];
+            let n = regs[inst.c as usize] as usize;
+            return(
+                match(self.mem.mem_differ(a, b, n)) {
+                    Ok(v) => Ok(v),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_inst
+            )
+        };
+        if(op == 22u8) {
+            let a = i64_of_u64(regs[inst.a as usize]);
+            return(Ok(u64_of_i64(f64_sqrt(a, 0i64))), @exec_inst)
+        };
+        if(op == 23u8) {
+            let mut x = regs[inst.a as usize];
+            let mut cnt = 0u64;
+            for(0usize..64usize) {
+                _ => {
+                    cnt = cnt + int_and(x, 1u64);
+                    x = int_shr(x, 1u64);
+                }
+            };
+            return(Ok(cnt), @exec_inst)
+        };
+        if(op == 24u8) { return(Ok(self.static_ptrs[inst.a as usize]), @exec_inst) };
+        if(op == 25u8) {
+            return(Ok(int_or(int_shl(FN_REGION_TAG, 32u64), inst.a as u64)), @exec_inst)
+        };
+        if(op == 26u8) { return(Ok(self.global_ptrs[inst.a as usize]), @exec_inst) };
+        if(op == 27u8) {
+            return(
+                match(GbcMem::ptr_add(self.tls_ptr, inst.a as i64)) {
+                    Ok(p) => Ok(p),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_inst
+            )
+        };
+        if(op == 32u8) { return(Ok(0u64), @exec_inst) };
+        if(op == 33u8) {
+            let cargs = collect_call_args(f, inst.b as usize, inst.c as usize, regs);
+            return(self.exec_fn(module, inst.a as usize, &cargs, host), @exec_inst)
+        };
+        if(op == 34u8) {
+            let cargs = collect_call_args(f, inst.b as usize, inst.c as usize, regs);
+            let ename = String::as_str(&module.ext_names[inst.a as usize]);
+            return(self.exec_ext(ename, &cargs, host), @exec_inst)
+        };
+        if(op == 35u8) {
+            let fptr = regs[inst.a as usize];
+            if(int_shr(fptr, 32u64) != FN_REGION_TAG) {
+                return(
+                    Err((GbcStatus::RuntimeError, String::from("invalid indirect fn ptr"))),
+                    @exec_inst
+                )
+            };
+            let fid = int_and(fptr, 4294967295u64) as usize;
+            let cargs = collect_call_args(f, inst.b as usize, inst.c as usize, regs);
+            return(self.exec_fn(module, fid, &cargs, host), @exec_inst)
+        };
+        Err((GbcStatus::RuntimeError, String::from("unsupported GBC1 opcode")))
+    }
+
+    // Generic ABI-3 runtime/math/heap/stdio/trap shims; delegates unknown externs to `host`.
+    fn exec_ext<H: GbcHost>(
+        self: &mut Self,
+        ename: &str,
+        args: &Vec<u64>,
+        host: &mut H
+    ) -> Result<u64, (GbcStatus, String)> {
+        if(ename == "sinf" and { args.len() >= 1usize }) {
+            return(Ok(u64_from_f32(sin(f32_from_u64(args[0])))), @exec_ext)
+        };
+        if(ename == "cosf" and { args.len() >= 1usize }) {
+            return(Ok(u64_from_f32(cos(f32_from_u64(args[0])))), @exec_ext)
+        };
+        if(ename == "tanf" and { args.len() >= 1usize }) {
+            return(Ok(u64_from_f32(tan(f32_from_u64(args[0])))), @exec_ext)
+        };
+        if(ename == "sqrtf" and { args.len() >= 1usize }) {
+            return(Ok(u64_from_f32(sqrt_f32(f32_from_u64(args[0])))), @exec_ext)
+        };
+        if(ename == "fabsf" and { args.len() >= 1usize }) {
+            return(Ok(u64_from_f32(abs_f32(f32_from_u64(args[0])))), @exec_ext)
+        };
+        if(ename == "fminf" and { args.len() >= 2usize }) {
+            return(
+                Ok(u64_from_f32(min_f32(f32_from_u64(args[0]), f32_from_u64(args[1])))),
+                @exec_ext
+            )
+        };
+        if(ename == "fmaxf" and { args.len() >= 2usize }) {
+            return(
+                Ok(u64_from_f32(max_f32(f32_from_u64(args[0]), f32_from_u64(args[1])))),
+                @exec_ext
+            )
+        };
+        if(ename == "floorf" and { args.len() >= 1usize }) {
+            return(Ok(u64_from_f32(floor_f32(f32_from_u64(args[0])))), @exec_ext)
+        };
+        if(ename == "ceilf" and { args.len() >= 1usize }) {
+            return(Ok(u64_from_f32(ceil_f32(f32_from_u64(args[0])))), @exec_ext)
+        };
+        if((ename == "glo_alloc" or { ename == "glo3_alloc" } or { ename == "glo3_alloc_zeroed" }
+            or { ename == "glo3_env_alloc" } or { ename == "malloc" })
+            and { args.len() >= 1usize }) {
+            return(
+                match(self.mem.alloc_buf(args[0] as usize, true)) {
+                    Ok(p) => Ok(p),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_ext
+            )
+        };
+        if((ename == "glo3_realloc" or { ename == "glo3_realloc_unset" })
+            and { args.len() >= 2usize }) {
+            return(
+                match(self.mem.realloc_heap(args[0], args[1] as usize)) {
+                    Ok(p) => Ok(p),
+                    Err(e) => Err((GbcStatus::RuntimeError, e))
+                },
+                @exec_ext
+            )
+        };
+        if((ename == "glo_free" or { ename == "glo3_free" } or { ename == "free" })
+            and { args.len() >= 1usize }) {
+            self.mem.free_region(args[0]);
+            return(Ok(0u64), @exec_ext)
+        };
+        if(ename == "glo3_handlers_at") { return(Ok(self.tls_ptr), @exec_ext) };
+        if(ename == "glo3_available_parallelism" or { ename == "glo3_thread_id" }) {
+            return(Ok(1u64), @exec_ext)
+        };
+        if(ename == "glo3_handlers_from" or { ename == "glo3_handlers_to" }
+            or { ename == "glo3_scopes_from" } or { ename == "glo3_scopes_to" }
+            or { ename == "glo3_enter" } or { ename == "glo3_restore" } or { ename == "glo3_save" }
+            or { ename == "glo3_release" } or { ename == "glo3_drop_callable" }
+            or { ename == "glo3_cancel_callable" } or { ename == "glo3_unwind_cancel" }
+            or { ename == "glo3_env_release" } or { ename == "glo3_flush" }
+            or { ename == "glo3_yield_now" }) {
+            return(Ok(0u64), @exec_ext)
+        };
+        if(ename == "fwrite" and { args.len() >= 3usize }) {
+            let n = (args[1] * args[2]) as usize;
+            if(self.mem.read_utf8(args[0], n)) { s => Vec::push(&mut self.logs, s); };
+            return(Ok(args[2]), @exec_ext)
+        };
+        if(ename == "fflush") { return(Ok(0u64), @exec_ext) };
+        if(ename == "memcpy" and { args.len() >= 3usize }) {
+            self.mem.memcpy(args[0], args[1], args[2] as usize) else {
+                e => return(Err((GbcStatus::RuntimeError, e)), @exec_ext)
+            };
+            return(Ok(args[0]), @exec_ext)
+        };
+        if(ename == "glo_trap" or { ename == "glo_panic" } or { ename == "glo3_wrong" }
+            or { ename == "glo3_panic_at" } or { ename == "glo3_panic_code" }
+            or { ename == "glo3_panic_oob" } or { ename == "glo3_export_unwound" }
+            or { ename == "abort" }) {
+            return(
+                Err((GbcStatus::RuntimeError, String::from("guest trapped: ") + ename)),
+                @exec_ext
+            )
+        };
+        match(host.call_ext(&mut self.mem, &mut self.logs, ename, args)) {
+            Ok(v) => Ok(v),
+            Err(GbcHostError::Trap(code, msg)) => Err((GbcStatus::HostTrap(code), msg)),
+            Err(GbcHostError::Runtime(msg)) => Err((GbcStatus::RuntimeError, msg)),
+            Err(GbcHostError::UnknownExtern(n)) => Err((
+                GbcStatus::RuntimeError,
+                String::from("disallowed host extern: ") + String::as_str(&n)
+            ))
+        }
+    }
+}
+
+fn collect_call_args(f: &GbcFn, start: usize, len: usize, regs: &Vec<u64>) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::with_capacity(len);
+    for(0usize..len) {
+        i => {
+            let aid = f.args[start + i];
+            let v = if(aid != GBC_NONE_U32 and { (aid as usize) < regs.len() }) {
+                regs[aid as usize]
+            } else {
+                0u64
+            };
+            Vec::push(&mut out, v);
+        }
+    };
+    out
+}
+
+fn apply_block_args(f: &GbcFn, dst_blk: usize, start: usize, len: usize, regs: &mut Vec<u64>) {
+    if(len == 0usize or { dst_blk >= f.blocks.len() }) { return((), @apply_block_args) };
+    // Parallel copy: read all source args BEFORE writing block params (critical for SSA cycles!).
+    let mut vals: Vec<u64> = Vec::with_capacity(len);
+    for(0usize..len) {
+        i => {
+            let aid = f.args[start + i];
+            Vec::push(&mut vals, if(aid != GBC_NONE_U32) { regs[aid as usize] } else { 0u64 });
+        }
+    };
+    let bparams = &f.blocks[dst_blk].params;
+    for(0usize..len) {
+        i => if(i < bparams.len()) { regs[bparams[i] as usize] = vals[i]; };
+    };
+}

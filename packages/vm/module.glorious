@@ -1,0 +1,1779 @@
+// `vm::module` — Binary `GBC1` Decoder & Module Representation.
+
+use std::intrinsics::{int_and, int_or, int_xor, int_shl, int_shr, int_wrapping_add,
+    int_wrapping_mul, f32_of, f32_bits, f64_add, f64_sub, f64_mul, f64_div, f64_lt, f64_eq,
+    f64_of_int, f64_to_int, f64_narrow, f64_widen};
+use std::vec::{Vec};
+
+pub const GBC_MAGIC_0: u8 = 71u8; // 'G'
+pub const GBC_MAGIC_1: u8 = 66u8; // 'B'
+pub const GBC_MAGIC_2: u8 = 67u8; // 'C'
+pub const GBC_MAGIC_3: u8 = 49u8; // '1'
+pub const GBC_NONE_U32: u32 = 4294967295u32;
+
+// STy tags matching `compiler/stage2/bytecode/bytecode.glorious`
+pub const TY_VOID: u8 = 0u8;
+pub const TY_I1: u8 = 1u8;
+pub const TY_I8: u8 = 2u8;
+pub const TY_I16: u8 = 3u8;
+pub const TY_I32: u8 = 4u8;
+pub const TY_I64: u8 = 5u8;
+pub const TY_F16: u8 = 6u8;
+pub const TY_F32: u8 = 7u8;
+pub const TY_F64: u8 = 8u8;
+pub const TY_PTR: u8 = 9u8;
+
+// Internal fused superinstruction opcodes emitted by `GbcModule::optimize()`.
+// Disjoint from ABI-3 `GBC1` wire opcodes (0..=38) so binary format stays 100% compatible.
+pub const OP_ADD_IMM_I64: u8 = 64u8;
+pub const OP_SUB_IMM_I64: u8 = 65u8;
+pub const OP_MUL_IMM_I64: u8 = 66u8;
+pub const OP_ADD_I64: u8 = 67u8;
+pub const OP_SUB_I64: u8 = 68u8;
+pub const OP_ADD_F32: u8 = 69u8;
+pub const OP_SUB_F32: u8 = 70u8;
+pub const OP_MUL_F32: u8 = 71u8;
+pub const OP_LOAD_FIELD: u8 = 72u8;
+pub const OP_STORE_FIELD: u8 = 73u8;
+pub const OP_SLOT_ADD_IMM_I64: u8 = 74u8;
+pub const OP_LOAD_INDEXED: u8 = 75u8;
+pub const OP_STORE_INDEXED: u8 = 76u8;
+pub const OP_SREM_IMM_I64: u8 = 77u8;
+pub const OP_ADD_IMM_F32: u8 = 78u8;
+
+// Internal fused compare-and-branch terminators emitted by `GbcModule::optimize()`.
+// Disjoint from ABI-3 `GBC1` wire terminator tags (0..=4).
+pub const TERM_CMP_BR_LT_I64: u8 = 10u8;
+pub const TERM_CMP_BR_LE_I64: u8 = 11u8;
+pub const TERM_CMP_BR_EQ_I64: u8 = 12u8;
+pub const TERM_CMP_BR_NE_I64: u8 = 13u8;
+pub const TERM_CMP_BR_ULT_I64: u8 = 14u8;
+
+pub fn ty_byte_width(ty: u8) -> usize {
+    if(ty == TY_I1 or { ty == TY_I8 }) { 1usize }
+    else if(ty == TY_I16 or { ty == TY_F16 }) { 2usize }
+    else if(ty == TY_I32 or { ty == TY_F32 }) { 4usize }
+    else if(ty == TY_I64 or { ty == TY_F64 } or { ty == TY_PTR }) { 8usize }
+    else { 0usize }
+}
+
+pub fn u64_of_i64(x: i64) -> u64 {
+    if(x >= 0i64) { x as u64 } else {
+        int_or(int_and(x, 9223372036854775807i64) as u64, 9223372036854775808u64)
+    }
+}
+
+pub fn i64_of_u64(x: u64) -> i64 {
+    if(x < 9223372036854775808u64) { x as i64 } else {
+        int_or(int_and(x, 9223372036854775807u64) as i64, -9223372036854775807i64 - 1i64)
+    }
+}
+
+pub fn mask_for_ty(v: u64, ty: u8) -> u64 {
+    if(ty == TY_I1) { int_and(v, 1u64) }
+    else if(ty == TY_I8) { int_and(v, 255u64) }
+    else if(ty == TY_I16) { int_and(v, 65535u64) }
+    else if(ty == TY_I32 or { ty == TY_F32 }) { int_and(v, 4294967295u64) }
+    else { v }
+}
+
+pub fn sign_extend_u64(v: u64, ty: u8) -> i64 {
+    if(ty == TY_I1) {
+        if(int_and(v, 1u64) != 0u64) { -1i64 } else { 0i64 }
+    } else if(ty == TY_I8) {
+        let b = int_and(v, 255u64);
+        if(b >= 128u64) { (b as i64) - 256i64 } else { b as i64 }
+    } else if(ty == TY_I16) {
+        let b = int_and(v, 65535u64);
+        if(b >= 32768u64) { (b as i64) - 65536i64 } else { b as i64 }
+    } else if(ty == TY_I32) {
+        let b = int_and(v, 4294967295u64);
+        if(b >= 2147483648u64) { (b as i64) - 4294967296i64 } else { b as i64 }
+    } else {
+        i64_of_u64(v)
+    }
+}
+
+pub fn f32_from_u64(bits: u64) -> f32 { f32_of(sign_extend_u64(bits, TY_I32)) }
+
+pub fn u64_from_f32(f: f32) -> u64 { int_and(u64_of_i64(f32_bits(f)), 4294967295u64) }
+
+pub fn eval_bin(sub: u8, ty: u8, a: u64, b: u64) -> Result<u64, String> {
+    // Float binary ops (FAdd=13, FSub=14, FMul=15, FDiv=16).
+    if(sub >= 13u8) {
+        if(ty == TY_F64) {
+            let ia = i64_of_u64(a);
+            let ib = i64_of_u64(b);
+            let res = if(sub == 13u8) { f64_add(ia, ib) }
+            else if(sub == 14u8) { f64_sub(ia, ib) }
+            else if(sub == 15u8) { f64_mul(ia, ib) }
+            else { f64_div(ia, ib) };
+            return(Ok(u64_of_i64(res)), @eval_bin)
+        };
+        let fa = f32_from_u64(a);
+        let fb = f32_from_u64(b);
+        let r = if(sub == 13u8) { fa + fb }
+        else if(sub == 14u8) { fa - fb }
+        else if(sub == 15u8) { fa * fb }
+        else { fa / fb };
+        return(Ok(u64_from_f32(r)), @eval_bin)
+    };
+    let ma = mask_for_ty(a, ty);
+    let mb = mask_for_ty(b, ty);
+    if(sub == 0u8) { return(Ok(mask_for_ty(int_wrapping_add(ma, mb), ty)), @eval_bin) };
+    if(sub == 1u8) {
+        let neg_b = int_wrapping_add(int_xor(mb, 18446744073709551615u64), 1u64);
+        return(Ok(mask_for_ty(int_wrapping_add(ma, neg_b), ty)), @eval_bin)
+    };
+    if(sub == 2u8) { return(Ok(mask_for_ty(int_wrapping_mul(ma, mb), ty)), @eval_bin) };
+    if(sub == 3u8) {
+        let sb = sign_extend_u64(mb, ty);
+        if(sb == 0i64) { return(Err(String::from("sdiv by zero")), @eval_bin) };
+        return(Ok(mask_for_ty(u64_of_i64(sign_extend_u64(ma, ty) / sb), ty)), @eval_bin)
+    };
+    if(sub == 4u8) {
+        if(mb == 0u64) { return(Err(String::from("udiv by zero")), @eval_bin) };
+        return(Ok(mask_for_ty(ma / mb, ty)), @eval_bin)
+    };
+    if(sub == 5u8) {
+        let sb = sign_extend_u64(mb, ty);
+        if(sb == 0i64) { return(Err(String::from("srem by zero")), @eval_bin) };
+        return(Ok(mask_for_ty(u64_of_i64(sign_extend_u64(ma, ty) % sb), ty)), @eval_bin)
+    };
+    if(sub == 6u8) {
+        if(mb == 0u64) { return(Err(String::from("urem by zero")), @eval_bin) };
+        return(Ok(mask_for_ty(ma % mb, ty)), @eval_bin)
+    };
+    if(sub == 7u8) { return(Ok(mask_for_ty(int_and(ma, mb), ty)), @eval_bin) };
+    if(sub == 8u8) { return(Ok(mask_for_ty(int_or(ma, mb), ty)), @eval_bin) };
+    if(sub == 9u8) { return(Ok(mask_for_ty(int_xor(ma, mb), ty)), @eval_bin) };
+    if(sub == 10u8) { return(Ok(mask_for_ty(int_shl(ma, int_and(mb, 63u64)), ty)), @eval_bin) };
+    if(sub == 11u8) { return(Ok(mask_for_ty(int_shr(ma, int_and(mb, 63u64)), ty)), @eval_bin) };
+    if(sub == 12u8) {
+        let sa = sign_extend_u64(ma, ty);
+        let sh = int_and(mb, 63u64);
+        let shifted = if(sa >= 0i64) {
+            int_shr(sa as u64, sh)
+        } else {
+            let raw = int_shr(u64_of_i64(sa), sh);
+            let fill = if(sh == 0u64) { 0u64 } else {
+                int_xor(18446744073709551615u64, int_shr(18446744073709551615u64, sh))
+            };
+            int_or(raw, fill)
+        };
+        return(Ok(mask_for_ty(shifted, ty)), @eval_bin)
+    };
+    Ok(0u64)
+}
+
+pub fn eval_cmp(sub: u8, ty: u8, a: u64, b: u64) -> Bool {
+    if(sub >= 10u8) {
+        if(ty == TY_F64) {
+            let ia = i64_of_u64(a);
+            let ib = i64_of_u64(b);
+            let eq = f64_eq(ia, ib) != 0i32;
+            let lt = f64_lt(ia, ib) != 0i32;
+            let gt = f64_lt(ib, ia) != 0i32;
+            if(sub == 10u8) { return(eq, @eval_cmp) };
+            if(sub == 11u8) { return(not(eq), @eval_cmp) };
+            if(sub == 12u8) { return(lt, @eval_cmp) };
+            if(sub == 13u8) { return(lt or { eq }, @eval_cmp) };
+            if(sub == 14u8) { return(gt, @eval_cmp) };
+            return(gt or { eq }, @eval_cmp)
+        };
+        let fa = f32_from_u64(a);
+        let fb = f32_from_u64(b);
+        if(sub == 10u8) { return(fa == fb, @eval_cmp) };
+        if(sub == 11u8) { return(fa != fb, @eval_cmp) };
+        if(sub == 12u8) { return(fa < fb, @eval_cmp) };
+        if(sub == 13u8) { return(fa <= fb, @eval_cmp) };
+        if(sub == 14u8) { return(fa > fb, @eval_cmp) };
+        return(fa >= fb, @eval_cmp)
+    };
+    let ma = mask_for_ty(a, ty);
+    let mb = mask_for_ty(b, ty);
+    if(sub == 0u8) { return(ma == mb, @eval_cmp) };
+    if(sub == 1u8) { return(ma != mb, @eval_cmp) };
+    if(sub == 2u8) { return(sign_extend_u64(ma, ty) < sign_extend_u64(mb, ty), @eval_cmp) };
+    if(sub == 3u8) { return(sign_extend_u64(ma, ty) <= sign_extend_u64(mb, ty), @eval_cmp) };
+    if(sub == 4u8) { return(sign_extend_u64(ma, ty) > sign_extend_u64(mb, ty), @eval_cmp) };
+    if(sub == 5u8) { return(sign_extend_u64(ma, ty) >= sign_extend_u64(mb, ty), @eval_cmp) };
+    if(sub == 6u8) { return(ma < mb, @eval_cmp) };
+    if(sub == 7u8) { return(ma <= mb, @eval_cmp) };
+    if(sub == 8u8) { return(ma > mb, @eval_cmp) };
+    ma >= mb
+}
+
+pub fn eval_cast(sub: u8, src_ty: u8, dst_ty: u8, a: u64) -> u64 {
+    if(sub == 0u8) { return(mask_for_ty(mask_for_ty(a, src_ty), dst_ty), @eval_cast) }; // ZExt
+    if(sub == 1u8) {
+        return(mask_for_ty(u64_of_i64(sign_extend_u64(a, src_ty)), dst_ty), @eval_cast)
+    }; // SExt
+    if(sub == 2u8) { return(mask_for_ty(a, dst_ty), @eval_cast) }; // Trunc
+    if(sub == 3u8) { return(mask_for_ty(a, dst_ty), @eval_cast) }; // Bitcast
+    if(sub == 4u8) {
+        let s = sign_extend_u64(a, src_ty);
+        if(dst_ty == TY_F64) { return(u64_of_i64(f64_of_int(s, 0i64)), @eval_cast) };
+        return(u64_from_f32(s as f32), @eval_cast)
+    };
+    if(sub == 5u8) {
+        let u = mask_for_ty(a, src_ty);
+        if(dst_ty == TY_F64) { return(u64_of_i64(f64_of_int(u as i64, 0i64)), @eval_cast) };
+        return(u64_from_f32(u as f32), @eval_cast)
+    };
+    if(sub == 6u8) {
+        if(src_ty == TY_F64) {
+            return(mask_for_ty(u64_of_i64(f64_to_int(i64_of_u64(a), 0i64)), dst_ty), @eval_cast)
+        };
+        return(mask_for_ty(u64_of_i64(f32_from_u64(a) as i64), dst_ty), @eval_cast)
+    };
+    if(sub == 7u8) {
+        if(src_ty == TY_F64) {
+            return(mask_for_ty(u64_of_i64(f64_to_int(i64_of_u64(a), 0i64)), dst_ty), @eval_cast)
+        };
+        let f = f32_from_u64(a);
+        return(mask_for_ty(if(f >= 0.0f32) { f as u64 } else { 0u64 }, dst_ty), @eval_cast)
+    };
+    if(sub == 8u8) {
+        return(u64_of_i64(f64_widen(sign_extend_u64(a, TY_I32), 0i64)), @eval_cast)
+    };
+    if(sub == 9u8) {
+        return(int_and(u64_of_i64(f64_narrow(i64_of_u64(a), 0i64)), 4294967295u64), @eval_cast)
+    };
+    a
+}
+
+pub struct GbcInst {
+    pub res: u32,
+    pub ty: u8,
+    pub dead: Bool,
+    pub op: u8,
+    pub sub: u32,
+    pub a: u32,
+    pub b: u32,
+    pub c: u32,
+    pub imm: u64
+}
+impl Use<[0, *]> for GbcInst {}
+
+pub struct GbcTerm {
+    pub tag: u8,
+    pub a: u32,
+    pub b: u32,
+    pub c: u32,
+    pub d: u32,
+    pub e: u32,
+    pub f: u32,
+    pub g: u32
+}
+impl Use<[0, *]> for GbcTerm {}
+
+pub struct GbcBlock {
+    pub params: Vec<u32>,
+    pub insts: Vec<u32>,
+    pub term: GbcTerm
+}
+
+pub struct GbcFn {
+    pub name: String,
+    pub export_sym: String,
+    pub ret_ty: u8,
+    pub params: Vec<u32>,
+    pub val_tys: Vec<u8>,
+    pub slot_tys: Vec<u8>,
+    pub slot_init_zero: Vec<Bool>,
+    pub frame_sizes: Vec<u32>,
+    pub args: Vec<u32>,
+    pub sw_vals: Vec<u64>,
+    pub sw_blks: Vec<u32>,
+    pub insts: Vec<GbcInst>,
+    pub blocks: Vec<GbcBlock>
+}
+
+pub struct GbcFieldLayout {
+    pub name: String,
+    pub offset: u32,
+    pub ty: u8
+}
+
+pub struct GbcStructLayout {
+    pub name: String,
+    pub size: u32,
+    pub fields: Vec<GbcFieldLayout>
+}
+
+pub struct GbcOptStats {
+    pub const_folded: usize,
+    pub copies_propagated: usize,
+    pub hoisted_invariant: usize,
+    pub fused_superinsts: usize,
+    pub fused_branches: usize,
+    pub dead_eliminated: usize
+}
+impl Use<[0, *]> for GbcOptStats {}
+
+pub struct GbcModule {
+    pub has_main: Bool,
+    pub main_fn: u32,
+    pub statics: Vec<Vec<u8>>,
+    pub ext_names: Vec<String>,
+    pub global_sizes: Vec<u32>,
+    pub fns: Vec<GbcFn>,
+    pub struct_layouts: Vec<GbcStructLayout>,
+    pub optimized: Bool
+}
+
+fn rd_u8(buf: &Vec<u8>, pos: &mut usize) -> Option<u8> {
+    if(*pos >= buf.len()) { return(None, @rd_u8) };
+    let v = buf[*pos];
+    *pos = *pos + 1usize;
+    Some(v)
+}
+
+fn rd_u16(buf: &Vec<u8>, pos: &mut usize) -> Option<u16> {
+    if(*pos + 2usize > buf.len()) { return(None, @rd_u16) };
+    let b0 = buf[*pos] as u64;
+    let b1 = buf[*pos + 1usize] as u64;
+    *pos = *pos + 2usize;
+    Some(int_or(b0, int_shl(b1, 8u64)) as u16)
+}
+
+fn rd_u32(buf: &Vec<u8>, pos: &mut usize) -> Option<u32> {
+    if(*pos + 4usize > buf.len()) { return(None, @rd_u32) };
+    let mut acc = 0u64;
+    for(0usize..4usize) {
+        i => acc = int_or(acc, int_shl(buf[*pos + i] as u64, (i * 8usize) as u64));
+    };
+    *pos = *pos + 4usize;
+    Some(acc as u32)
+}
+
+fn rd_u64(buf: &Vec<u8>, pos: &mut usize) -> Option<u64> {
+    if(*pos + 8usize > buf.len()) { return(None, @rd_u64) };
+    let mut acc = 0u64;
+    for(0usize..8usize) {
+        i => acc = int_or(acc, int_shl(buf[*pos + i] as u64, (i * 8usize) as u64));
+    };
+    *pos = *pos + 8usize;
+    Some(acc)
+}
+
+fn rd_str(buf: &Vec<u8>, pos: &mut usize) -> Option<String> {
+    let n = rd_u32(buf, pos) else { return(None, @rd_str) };
+    let nu = n as usize;
+    if(*pos + nu > buf.len()) { return(None, @rd_str) };
+    let mut bs: Vec<u8> = Vec::with_capacity(nu);
+    for(0usize..nu) { i => Vec::push(&mut bs, buf[*pos + i]); };
+    *pos = *pos + nu;
+    match(String::from_utf8(bs)) {
+        Ok(s) => Some(s),
+        Err(_) => Some(String::new())
+    }
+}
+
+fn decode_inst(buf: &Vec<u8>, pos: &mut usize) -> Option<GbcInst> {
+    let res = rd_u32(buf, pos) else { return(None, @decode_inst) };
+    let ty = rd_u8(buf, pos) else { return(None, @decode_inst) };
+    let dead_b = rd_u8(buf, pos) else { return(None, @decode_inst) };
+    let op = rd_u8(buf, pos) else { return(None, @decode_inst) };
+    let mut sub = 0u32;
+    let mut a = 0u32;
+    let mut b = 0u32;
+    let mut c = 0u32;
+    let mut imm = 0u64;
+    if(op == 0u8 or { op == 32u8 }) {}
+    else if(op == 1u8 or { op == 11u8 } or { op == 13u8 } or { op == 19u8 } or { op == 22u8 }
+        or { op == 23u8 } or { op == 24u8 } or { op == 25u8 } or { op == 26u8 } or { op == 27u8 }) {
+        a = rd_u32(buf, pos) else { return(None, @decode_inst) };
+    } else if(op == 2u8 or { op == 4u8 }) {
+        imm = rd_u64(buf, pos) else { return(None, @decode_inst) };
+    } else if(op == 3u8) {
+        let bits = rd_u32(buf, pos) else { return(None, @decode_inst) };
+        imm = bits as u64;
+    } else if(op == 5u8 or { op == 6u8 } or { op == 7u8 }) {
+        let sb = rd_u8(buf, pos) else { return(None, @decode_inst) };
+        sub = sb as u32;
+        a = rd_u32(buf, pos) else { return(None, @decode_inst) };
+        b = rd_u32(buf, pos) else { return(None, @decode_inst) };
+    } else if(op == 8u8) {
+        let sb = rd_u8(buf, pos) else { return(None, @decode_inst) };
+        sub = sb as u32;
+        a = rd_u32(buf, pos) else { return(None, @decode_inst) };
+    } else if(op == 9u8 or { op == 10u8 } or { op == 16u8 } or { op == 17u8 } or { op == 20u8 }
+        or { op == 21u8 } or { op == 29u8 } or { op == 33u8 } or { op == 34u8 } or { op == 35u8 }
+        or { op == 36u8 } or { op == 37u8 }) {
+        a = rd_u32(buf, pos) else { return(None, @decode_inst) };
+        b = rd_u32(buf, pos) else { return(None, @decode_inst) };
+        c = rd_u32(buf, pos) else { return(None, @decode_inst) };
+    } else if(op == 12u8 or { op == 14u8 } or { op == 15u8 } or { op == 18u8 } or { op == 28u8 }
+        or { op == 38u8 }) {
+        a = rd_u32(buf, pos) else { return(None, @decode_inst) };
+        b = rd_u32(buf, pos) else { return(None, @decode_inst) };
+    } else if(op == 30u8 or { op == 31u8 }) {
+        sub = rd_u32(buf, pos) else { return(None, @decode_inst) };
+        a = rd_u32(buf, pos) else { return(None, @decode_inst) };
+        b = rd_u32(buf, pos) else { return(None, @decode_inst) };
+        c = rd_u32(buf, pos) else { return(None, @decode_inst) };
+    } else {
+        return(None, @decode_inst)
+    };
+    Some(GbcInst {
+        res: res,
+        ty: ty,
+        dead: dead_b != 0u8,
+        op: op,
+        sub: sub,
+        a: a,
+        b: b,
+        c: c,
+        imm: imm
+    })
+}
+
+fn decode_term(buf: &Vec<u8>, pos: &mut usize) -> Option<GbcTerm> {
+    let tag = rd_u8(buf, pos) else { return(None, @decode_term) };
+    let mut t = GbcTerm { tag: tag, a: 0u32, b: 0u32, c: 0u32, d: 0u32, e: 0u32, f: 0u32, g: 0u32 };
+    if(tag == 0u8) {}
+    else if(tag == 1u8) {
+        t.a = rd_u32(buf, pos) else { return(None, @decode_term) };
+    } else if(tag == 2u8) {
+        t.a = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.b = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.c = rd_u32(buf, pos) else { return(None, @decode_term) };
+    } else if(tag == 3u8) {
+        t.a = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.b = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.c = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.d = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.e = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.f = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.g = rd_u32(buf, pos) else { return(None, @decode_term) };
+    } else if(tag == 4u8) {
+        t.a = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.b = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.c = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.d = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.e = rd_u32(buf, pos) else { return(None, @decode_term) };
+        t.f = rd_u32(buf, pos) else { return(None, @decode_term) };
+    } else {
+        return(None, @decode_term)
+    };
+    Some(t)
+}
+
+impl GbcModule {
+    pub fn decode(bytes: &Vec<u8>) -> Result<GbcModule, String> {
+        if(bytes.len() < 11usize or { bytes[0] != GBC_MAGIC_0 } or { bytes[1] != GBC_MAGIC_1 }
+            or { bytes[2] != GBC_MAGIC_2 } or { bytes[3] != GBC_MAGIC_3 }) {
+            return(Err(String::from("invalid GBC1 magic header")), @decode)
+        };
+        let mut pos = 4usize;
+        let ver = rd_u16(bytes, &mut pos) else {
+            return(Err(String::from("truncated ver")), @decode)
+        };
+        if(ver != 1u16) { return(Err(String::from("unsupported GBC version")), @decode) };
+        let hm = rd_u8(bytes, &mut pos) else {
+            return(Err(String::from("truncated header")), @decode)
+        };
+        let mf = rd_u32(bytes, &mut pos) else {
+            return(Err(String::from("truncated main")), @decode)
+        };
+
+        let scnt = rd_u32(bytes, &mut pos) else {
+            return(Err(String::from("truncated statics")), @decode)
+        };
+        let mut statics: Vec<Vec<u8>> = Vec::with_capacity(scnt as usize);
+        for(0usize..(scnt as usize)) {
+            _ => {
+                let n = rd_u32(bytes, &mut pos) else {
+                    return(Err(String::from("truncated static")), @decode)
+                };
+                let nu = n as usize;
+                if(pos + nu > bytes.len()) { return(Err(String::from("static OOB")), @decode) };
+                let mut sb: Vec<u8> = Vec::with_capacity(nu);
+                for(0usize..nu) { j => Vec::push(&mut sb, bytes[pos + j]); };
+                pos = pos + nu;
+                Vec::push(&mut statics, sb);
+            }
+        };
+
+        let ecnt = rd_u32(bytes, &mut pos) else {
+            return(Err(String::from("truncated exts")), @decode)
+        };
+        let mut ext_names: Vec<String> = Vec::with_capacity(ecnt as usize);
+        for(0usize..(ecnt as usize)) {
+            _ => {
+                let s = rd_str(bytes, &mut pos) else {
+                    return(Err(String::from("truncated ext")), @decode)
+                };
+                Vec::push(&mut ext_names, s);
+            }
+        };
+
+        let gcnt = rd_u32(bytes, &mut pos) else {
+            return(Err(String::from("truncated globals")), @decode)
+        };
+        let mut global_sizes: Vec<u32> = Vec::with_capacity(gcnt as usize);
+        for(0usize..(gcnt as usize)) {
+            _ => {
+                let sz = rd_u32(bytes, &mut pos) else {
+                    return(Err(String::from("truncated global")), @decode)
+                };
+                let _ig = rd_u8(bytes, &mut pos) else {
+                    return(Err(String::from("truncated global")), @decode)
+                };
+                Vec::push(&mut global_sizes, sz);
+            }
+        };
+
+        let fcnt = rd_u32(bytes, &mut pos) else {
+            return(Err(String::from("truncated fns")), @decode)
+        };
+        let mut fns: Vec<GbcFn> = Vec::with_capacity(fcnt as usize);
+        for(0usize..(fcnt as usize)) {
+            _ => {
+                let name = rd_str(bytes, &mut pos) else {
+                    return(Err(String::from("bad fn name")), @decode)
+                };
+                let export_sym = rd_str(bytes, &mut pos) else {
+                    return(Err(String::from("bad export_sym")), @decode)
+                };
+                let ret_ty = rd_u8(bytes, &mut pos) else {
+                    return(Err(String::from("bad ret_ty")), @decode)
+                };
+                let pcnt = rd_u32(bytes, &mut pos) else {
+                    return(Err(String::from("bad params")), @decode)
+                };
+                let mut params: Vec<u32> = Vec::with_capacity(pcnt as usize);
+                for(0usize..(pcnt as usize)) {
+                    _ => {
+                        let v = rd_u32(bytes, &mut pos) else {
+                            return(Err(String::from("bad param")), @decode)
+                        };
+                        Vec::push(&mut params, v);
+                    }
+                };
+                let vcnt = rd_u32(bytes, &mut pos) else {
+                    return(Err(String::from("bad val_tys")), @decode)
+                };
+                let mut val_tys: Vec<u8> = Vec::with_capacity(vcnt as usize);
+                for(0usize..(vcnt as usize)) {
+                    _ => {
+                        let v = rd_u8(bytes, &mut pos) else {
+                            return(Err(String::from("bad vty")), @decode)
+                        };
+                        Vec::push(&mut val_tys, v);
+                    }
+                };
+                let slcnt = rd_u32(bytes, &mut pos) else {
+                    return(Err(String::from("bad slots")), @decode)
+                };
+                let mut slot_tys: Vec<u8> = Vec::with_capacity(slcnt as usize);
+                let mut slot_init_zero: Vec<Bool> = Vec::with_capacity(slcnt as usize);
+                for(0usize..(slcnt as usize)) {
+                    _ => {
+                        let st = rd_u8(bytes, &mut pos) else {
+                            return(Err(String::from("bad slot")), @decode)
+                        };
+                        let iz = rd_u8(bytes, &mut pos) else {
+                            return(Err(String::from("bad slot")), @decode)
+                        };
+                        Vec::push(&mut slot_tys, st);
+                        Vec::push(&mut slot_init_zero, iz != 0u8);
+                    }
+                };
+                let fbcnt = rd_u32(bytes, &mut pos) else {
+                    return(Err(String::from("bad fbufs")), @decode)
+                };
+                let mut frame_sizes: Vec<u32> = Vec::with_capacity(fbcnt as usize);
+                for(0usize..(fbcnt as usize)) {
+                    _ => {
+                        let sz = rd_u32(bytes, &mut pos) else {
+                            return(Err(String::from("bad fbuf")), @decode)
+                        };
+                        let _al = rd_u32(bytes, &mut pos) else {
+                            return(Err(String::from("bad fbuf")), @decode)
+                        };
+                        Vec::push(&mut frame_sizes, sz);
+                    }
+                };
+                let acnt = rd_u32(bytes, &mut pos) else {
+                    return(Err(String::from("bad args")), @decode)
+                };
+                let mut args: Vec<u32> = Vec::with_capacity(acnt as usize);
+                for(0usize..(acnt as usize)) {
+                    _ => {
+                        let v = rd_u32(bytes, &mut pos) else {
+                            return(Err(String::from("bad arg")), @decode)
+                        };
+                        Vec::push(&mut args, v);
+                    }
+                };
+                let swcnt = rd_u32(bytes, &mut pos) else {
+                    return(Err(String::from("bad sw")), @decode)
+                };
+                let mut sw_vals: Vec<u64> = Vec::with_capacity(swcnt as usize);
+                let mut sw_blks: Vec<u32> = Vec::with_capacity(swcnt as usize);
+                for(0usize..(swcnt as usize)) {
+                    _ => {
+                        let sv = rd_u64(bytes, &mut pos) else {
+                            return(Err(String::from("bad sw")), @decode)
+                        };
+                        let sb = rd_u32(bytes, &mut pos) else {
+                            return(Err(String::from("bad sw")), @decode)
+                        };
+                        Vec::push(&mut sw_vals, sv);
+                        Vec::push(&mut sw_blks, sb);
+                    }
+                };
+                let icnt = rd_u32(bytes, &mut pos) else {
+                    return(Err(String::from("bad insts")), @decode)
+                };
+                let mut insts: Vec<GbcInst> = Vec::with_capacity(icnt as usize);
+                for(0usize..(icnt as usize)) {
+                    _ => {
+                        let ins = decode_inst(bytes, &mut pos) else {
+                            return(Err(String::from("bad inst")), @decode)
+                        };
+                        Vec::push(&mut insts, ins);
+                    }
+                };
+                let bcnt = rd_u32(bytes, &mut pos) else {
+                    return(Err(String::from("bad blocks")), @decode)
+                };
+                let mut blocks: Vec<GbcBlock> = Vec::with_capacity(bcnt as usize);
+                for(0usize..(bcnt as usize)) {
+                    _ => {
+                        let bpc = rd_u32(bytes, &mut pos) else {
+                            return(Err(String::from("bad bp")), @decode)
+                        };
+                        let mut bp: Vec<u32> = Vec::with_capacity(bpc as usize);
+                        for(0usize..(bpc as usize)) {
+                            _ => {
+                                let v = rd_u32(bytes, &mut pos) else {
+                                    return(Err(String::from("bad bp")), @decode)
+                                };
+                                Vec::push(&mut bp, v);
+                            }
+                        };
+                        let bic = rd_u32(bytes, &mut pos) else {
+                            return(Err(String::from("bad bi")), @decode)
+                        };
+                        let mut bi: Vec<u32> = Vec::with_capacity(bic as usize);
+                        for(0usize..(bic as usize)) {
+                            _ => {
+                                let v = rd_u32(bytes, &mut pos) else {
+                                    return(Err(String::from("bad bi")), @decode)
+                                };
+                                Vec::push(&mut bi, v);
+                            }
+                        };
+                        let term = decode_term(bytes, &mut pos) else {
+                            return(Err(String::from("bad term")), @decode)
+                        };
+                        Vec::push(&mut blocks, GbcBlock { params: bp, insts: bi, term: term });
+                    }
+                };
+                Vec::push(&mut fns, GbcFn {
+                    name: name,
+                    export_sym: export_sym,
+                    ret_ty: ret_ty,
+                    params: params,
+                    val_tys: val_tys,
+                    slot_tys: slot_tys,
+                    slot_init_zero: slot_init_zero,
+                    frame_sizes: frame_sizes,
+                    args: args,
+                    sw_vals: sw_vals,
+                    sw_blks: sw_blks,
+                    insts: insts,
+                    blocks: blocks
+                });
+            }
+        };
+        Ok(GbcModule {
+            has_main: hm != 0u8,
+            main_fn: mf,
+            statics: statics,
+            ext_names: ext_names,
+            global_sizes: global_sizes,
+            fns: fns,
+            struct_layouts: Vec::new(),
+            optimized: false
+        })
+    }
+
+    pub fn register_struct_layout(self: &mut Self, layout: GbcStructLayout) -> usize {
+        let id = self.struct_layouts.len();
+        Vec::push(&mut self.struct_layouts, layout);
+        id
+    }
+
+    // Encode an ABI-3 `GBC1` module into portable binary bytes (byte-compatible with
+    // `compiler/stage2/bytecode/bytecode.glorious`).
+    pub fn encode(self: &Self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::with_capacity(1024);
+        Vec::push(&mut out, GBC_MAGIC_0);
+        Vec::push(&mut out, GBC_MAGIC_1);
+        Vec::push(&mut out, GBC_MAGIC_2);
+        Vec::push(&mut out, GBC_MAGIC_3);
+        wr_u16(&mut out, 1u16);
+        Vec::push(&mut out, if(self.has_main) { 1u8 } else { 0u8 });
+        wr_u32(&mut out, self.main_fn);
+
+        wr_u32(&mut out, self.statics.len() as u32);
+        for(0usize..self.statics.len()) {
+            i => {
+                wr_u32(&mut out, self.statics[i].len() as u32);
+                for(0usize..self.statics[i].len()) {
+                    j => Vec::push(&mut out, self.statics[i][j]);
+                };
+            }
+        };
+
+        wr_u32(&mut out, self.ext_names.len() as u32);
+        for(0usize..self.ext_names.len()) { i => wr_str(&mut out, &self.ext_names[i]); };
+
+        wr_u32(&mut out, self.global_sizes.len() as u32);
+        for(0usize..self.global_sizes.len()) {
+            i => {
+                wr_u32(&mut out, self.global_sizes[i]);
+                Vec::push(&mut out, 1u8);
+            }
+        };
+
+        wr_u32(&mut out, self.fns.len() as u32);
+        for(0usize..self.fns.len()) {
+            fi => {
+                let f = &self.fns[fi];
+                wr_str(&mut out, &f.name);
+                wr_str(&mut out, &f.export_sym);
+                Vec::push(&mut out, f.ret_ty);
+                wr_u32(&mut out, f.params.len() as u32);
+                for(0usize..f.params.len()) { i => wr_u32(&mut out, f.params[i]); };
+                wr_u32(&mut out, f.val_tys.len() as u32);
+                for(0usize..f.val_tys.len()) { i => Vec::push(&mut out, f.val_tys[i]); };
+                wr_u32(&mut out, f.slot_tys.len() as u32);
+                for(0usize..f.slot_tys.len()) {
+                    i => {
+                        Vec::push(&mut out, f.slot_tys[i]);
+                        Vec::push(&mut out, if(f.slot_init_zero[i]) { 1u8 } else { 0u8 });
+                    }
+                };
+                wr_u32(&mut out, f.frame_sizes.len() as u32);
+                for(0usize..f.frame_sizes.len()) {
+                    i => {
+                        wr_u32(&mut out, f.frame_sizes[i]);
+                        wr_u32(&mut out, 8u32);
+                    }
+                };
+                wr_u32(&mut out, f.args.len() as u32);
+                for(0usize..f.args.len()) { i => wr_u32(&mut out, f.args[i]); };
+                wr_u32(&mut out, f.sw_vals.len() as u32);
+                for(0usize..f.sw_vals.len()) {
+                    i => {
+                        wr_u64(&mut out, f.sw_vals[i]);
+                        wr_u32(&mut out, f.sw_blks[i]);
+                    }
+                };
+                wr_u32(&mut out, f.insts.len() as u32);
+                for(0usize..f.insts.len()) { i => encode_gbc_inst(&mut out, &f.insts[i]); };
+                wr_u32(&mut out, f.blocks.len() as u32);
+                for(0usize..f.blocks.len()) {
+                    bi => {
+                        let b = &f.blocks[bi];
+                        wr_u32(&mut out, b.params.len() as u32);
+                        for(0usize..b.params.len()) { j => wr_u32(&mut out, b.params[j]); };
+                        wr_u32(&mut out, b.insts.len() as u32);
+                        for(0usize..b.insts.len()) { j => wr_u32(&mut out, b.insts[j]); };
+                        encode_gbc_term(&mut out, &b.term);
+                    }
+                };
+            }
+        };
+        out
+    }
+
+    pub fn optimize(self: &mut Self) -> GbcOptStats {
+        let mut stats = GbcOptStats {
+            const_folded: 0usize,
+            copies_propagated: 0usize,
+            hoisted_invariant: 0usize,
+            fused_superinsts: 0usize,
+            fused_branches: 0usize,
+            dead_eliminated: 0usize
+        };
+        if(self.optimized) { return(stats, @optimize) };
+        for(0usize..self.fns.len()) {
+            fi => opt_gbc_fn(&mut self.fns[fi], &mut stats);
+        };
+        self.optimized = true;
+        stats
+    }
+
+    pub fn find_export(self: &Self, sym: &str) -> Option<usize> {
+        for(0usize..self.fns.len()) {
+            i => if(String::as_str(&self.fns[i].export_sym) == sym
+                or { String::as_str(&self.fns[i].name) == sym }) {
+                return(Some(i), @find_export)
+            };
+        };
+        None
+    }
+
+    pub fn export_names(self: &Self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for(0usize..self.fns.len()) {
+            i => {
+                let sym = String::as_str(&self.fns[i].export_sym);
+                if(sym.len() > 0usize) {
+                    Vec::push(&mut out, String::from(sym));
+                };
+            }
+        };
+        out
+    }
+}
+
+fn wr_u16(out: &mut Vec<u8>, v: u16) {
+    let x = v as u64;
+    Vec::push(out, int_and(x, 255u64) as u8);
+    Vec::push(out, int_and(int_shr(x, 8u64), 255u64) as u8);
+}
+
+fn wr_u32(out: &mut Vec<u8>, v: u32) {
+    let x = v as u64;
+    Vec::push(out, int_and(x, 255u64) as u8);
+    Vec::push(out, int_and(int_shr(x, 8u64), 255u64) as u8);
+    Vec::push(out, int_and(int_shr(x, 16u64), 255u64) as u8);
+    Vec::push(out, int_and(int_shr(x, 24u64), 255u64) as u8);
+}
+
+fn wr_u64(out: &mut Vec<u8>, x: u64) {
+    for(0usize..8usize) {
+        i => Vec::push(out, int_and(int_shr(x, (i * 8usize) as u64), 255u64) as u8);
+    };
+}
+
+fn wr_str(out: &mut Vec<u8>, s: &String) {
+    let bs = String::as_bytes(s);
+    wr_u32(out, bs.len() as u32);
+    for(0usize..bs.len()) { i => Vec::push(out, bs[i]); };
+}
+
+fn encode_gbc_inst(out: &mut Vec<u8>, inst: &GbcInst) {
+    wr_u32(out, inst.res);
+    Vec::push(out, inst.ty);
+    Vec::push(out, if(inst.dead) { 1u8 } else { 0u8 });
+    let op = inst.op;
+    Vec::push(out, op);
+    if(op == 0u8 or { op == 32u8 }) {}
+    else if(op == 1u8 or { op == 11u8 } or { op == 13u8 } or { op == 19u8 } or { op == 22u8 }
+        or { op == 23u8 } or { op == 24u8 } or { op == 25u8 } or { op == 26u8 } or { op == 27u8 }) {
+        wr_u32(out, inst.a);
+    } else if(op == 2u8 or { op == 4u8 }) {
+        wr_u64(out, inst.imm);
+    } else if(op == 3u8) {
+        wr_u32(out, inst.imm as u32);
+    } else if(op == 5u8 or { op == 6u8 } or { op == 7u8 }) {
+        Vec::push(out, inst.sub as u8);
+        wr_u32(out, inst.a);
+        wr_u32(out, inst.b);
+    } else if(op == 8u8) {
+        Vec::push(out, inst.sub as u8);
+        wr_u32(out, inst.a);
+    } else if(op == 9u8 or { op == 10u8 } or { op == 16u8 } or { op == 17u8 } or { op == 20u8 }
+        or { op == 21u8 } or { op == 29u8 } or { op == 33u8 } or { op == 34u8 } or { op == 35u8 }
+        or { op == 36u8 } or { op == 37u8 }) {
+        wr_u32(out, inst.a);
+        wr_u32(out, inst.b);
+        wr_u32(out, inst.c);
+    } else if(op == 12u8 or { op == 14u8 } or { op == 15u8 } or { op == 18u8 } or { op == 28u8 }
+        or { op == 38u8 }) {
+        wr_u32(out, inst.a);
+        wr_u32(out, inst.b);
+    } else if(op == 30u8 or { op == 31u8 }) {
+        wr_u32(out, inst.sub);
+        wr_u32(out, inst.a);
+        wr_u32(out, inst.b);
+        wr_u32(out, inst.c);
+    } else {};
+}
+
+fn encode_gbc_term(out: &mut Vec<u8>, t: &GbcTerm) {
+    Vec::push(out, t.tag);
+    if(t.tag == 0u8) {}
+    else if(t.tag == 1u8) { wr_u32(out, t.a); }
+    else if(t.tag == 2u8) {
+        wr_u32(out, t.a);
+        wr_u32(out, t.b);
+        wr_u32(out, t.c);
+    } else if(t.tag == 3u8) {
+        wr_u32(out, t.a);
+        wr_u32(out, t.b);
+        wr_u32(out, t.c);
+        wr_u32(out, t.d);
+        wr_u32(out, t.e);
+        wr_u32(out, t.f);
+        wr_u32(out, t.g);
+    } else if(t.tag == 4u8) {
+        wr_u32(out, t.a);
+        wr_u32(out, t.b);
+        wr_u32(out, t.c);
+        wr_u32(out, t.d);
+        wr_u32(out, t.e);
+        wr_u32(out, t.f);
+    } else {};
+}
+
+
+// =========================================================================
+// Bytecode Optimizer (`GbcModule::optimize()`)
+// =========================================================================
+
+fn inst_is_pure(inst: &GbcInst) -> Bool {
+    let op = inst.op;
+    if(op == 0u8 or { op == 1u8 } or { op == 2u8 } or { op == 3u8 } or { op == 4u8 }
+        or { op == 7u8 } or { op == 8u8 } or { op == 9u8 } or { op == 10u8 } or { op == 11u8 }
+        or { op == 13u8 } or { op == 14u8 } or { op == 22u8 } or { op == 23u8 } or { op == 24u8 }
+        or { op == 25u8 } or { op == 26u8 } or { op == 27u8 } or { op == OP_ADD_IMM_I64 }
+        or { op == OP_SUB_IMM_I64 } or { op == OP_MUL_IMM_I64 } or { op == OP_ADD_I64 }
+        or { op == OP_SUB_I64 } or { op == OP_ADD_F32 } or { op == OP_SUB_F32 }
+        or { op == OP_MUL_F32 } or { op == OP_ADD_IMM_F32 }) {
+        return(true, @inst_is_pure)
+    };
+    if(op == 5u8) {
+        // Pure except integer div/rem which can trap on zero.
+        return(inst.sub < 3u32 or { inst.sub > 6u32 }, @inst_is_pure)
+    };
+    false
+}
+
+fn resolve_alias(alias: &Vec<u32>, mut r: u32) -> u32 {
+    let mut steps = 0usize;
+    while({ (r as usize) < alias.len() and { alias[r as usize] != r } and { steps < 16usize } }) {
+        r = alias[r as usize];
+        steps = steps + 1usize;
+    };
+    r
+}
+
+fn rewrite_reg(alias: &Vec<u32>, r: u32, cnt: &mut usize) -> u32 {
+    if(r == GBC_NONE_U32) { return(r, @rewrite_reg) };
+    let nr = resolve_alias(alias, r);
+    if(nr != r) { *cnt = *cnt + 1usize; };
+    nr
+}
+
+fn rewrite_inst_uses(f: &mut GbcFn, iid: usize, alias: &Vec<u32>, cnt: &mut usize) {
+    let op = f.insts[iid].op;
+    if(op == 1u8 or { op == 8u8 } or { op == 15u8 } or { op == 18u8 } or { op == 19u8 }
+        or { op == 22u8 } or { op == 23u8 } or { op == 28u8 } or { op == OP_ADD_IMM_I64 }
+        or { op == OP_SUB_IMM_I64 } or { op == OP_MUL_IMM_I64 } or { op == OP_LOAD_FIELD }
+        or { op == OP_SREM_IMM_I64 } or { op == OP_ADD_IMM_F32 }) {
+        f.insts[iid].a = rewrite_reg(alias, f.insts[iid].a, cnt);
+    } else if(op == 5u8 or { op == 6u8 } or { op == 7u8 } or { op == 14u8 } or { op == 16u8 }
+        or { op == 29u8 } or { op == 31u8 } or { op == OP_ADD_I64 } or { op == OP_SUB_I64 }
+        or { op == OP_ADD_F32 } or { op == OP_SUB_F32 } or { op == OP_MUL_F32 }
+        or { op == OP_STORE_FIELD } or { op == OP_LOAD_INDEXED }) {
+        f.insts[iid].a = rewrite_reg(alias, f.insts[iid].a, cnt);
+        f.insts[iid].b = rewrite_reg(alias, f.insts[iid].b, cnt);
+    } else if(op == 9u8 or { op == 10u8 } or { op == 17u8 } or { op == 20u8 } or { op == 21u8 }
+        or { op == 30u8 } or { op == OP_STORE_INDEXED }) {
+        f.insts[iid].a = rewrite_reg(alias, f.insts[iid].a, cnt);
+        f.insts[iid].b = rewrite_reg(alias, f.insts[iid].b, cnt);
+        f.insts[iid].c = rewrite_reg(alias, f.insts[iid].c, cnt);
+    } else if(op == 12u8 or { op == 38u8 }) {
+        f.insts[iid].b = rewrite_reg(alias, f.insts[iid].b, cnt);
+    } else if(op == 33u8 or { op == 34u8 } or { op == 36u8 } or { op == 37u8 }) {
+        let st = f.insts[iid].b as usize;
+        let ln = f.insts[iid].c as usize;
+        for(0usize..ln) {
+            k => if(st + k < f.args.len()) {
+                f.args[st + k] = rewrite_reg(alias, f.args[st + k], cnt);
+            };
+        };
+    } else if(op == 35u8) {
+        f.insts[iid].a = rewrite_reg(alias, f.insts[iid].a, cnt);
+        let st = f.insts[iid].b as usize;
+        let ln = f.insts[iid].c as usize;
+        for(0usize..ln) {
+            k => if(st + k < f.args.len()) {
+                f.args[st + k] = rewrite_reg(alias, f.args[st + k], cnt);
+            };
+        };
+    } else {};
+}
+
+fn rewrite_term_uses(f: &mut GbcFn, bi: usize, alias: &Vec<u32>, cnt: &mut usize) {
+    let tag = f.blocks[bi].term.tag;
+    if(tag == 1u8) {
+        f.blocks[bi].term.a = rewrite_reg(alias, f.blocks[bi].term.a, cnt);
+    } else if(tag == 2u8) {
+        let st = f.blocks[bi].term.b as usize;
+        let ln = f.blocks[bi].term.c as usize;
+        for(0usize..ln) {
+            k => if(st + k < f.args.len()) {
+                f.args[st + k] = rewrite_reg(alias, f.args[st + k], cnt);
+            };
+        };
+    } else if(tag == 3u8) {
+        f.blocks[bi].term.a = rewrite_reg(alias, f.blocks[bi].term.a, cnt);
+        let st1 = f.blocks[bi].term.c as usize;
+        let ln1 = f.blocks[bi].term.d as usize;
+        for(0usize..ln1) {
+            k => if(st1 + k < f.args.len()) {
+                f.args[st1 + k] = rewrite_reg(alias, f.args[st1 + k], cnt);
+            };
+        };
+        let st2 = f.blocks[bi].term.f as usize;
+        let ln2 = f.blocks[bi].term.g as usize;
+        for(0usize..ln2) {
+            k => if(st2 + k < f.args.len()) {
+                f.args[st2 + k] = rewrite_reg(alias, f.args[st2 + k], cnt);
+            };
+        };
+    } else if(tag == 4u8) {
+        f.blocks[bi].term.a = rewrite_reg(alias, f.blocks[bi].term.a, cnt);
+        let st = f.blocks[bi].term.c as usize;
+        let ln = f.blocks[bi].term.d as usize;
+        for(0usize..ln) {
+            k => if(st + k < f.args.len()) {
+                f.args[st + k] = rewrite_reg(alias, f.args[st + k], cnt);
+            };
+        };
+    } else if(tag >= TERM_CMP_BR_LT_I64 and { tag <= TERM_CMP_BR_ULT_I64 }) {
+        f.blocks[bi].term.a = rewrite_reg(alias, f.blocks[bi].term.a, cnt);
+        f.blocks[bi].term.d = rewrite_reg(alias, f.blocks[bi].term.d, cnt);
+    } else {};
+}
+
+fn bump_use(uses: &mut Vec<u32>, r: u32) {
+    if(r != GBC_NONE_U32 and { (r as usize) < uses.len() }) {
+        uses[r as usize] = uses[r as usize] + 1u32;
+    };
+}
+
+fn count_all_uses(f: &GbcFn) -> Vec<u32> {
+    let nregs = f.val_tys.len();
+    let mut uses: Vec<u32> = Vec::with_capacity(nregs);
+    for(0usize..nregs) { _ => Vec::push(&mut uses, 0u32); };
+    for(0usize..f.blocks.len()) {
+        bi => {
+            let blk = &f.blocks[bi];
+            for(0usize..blk.insts.len()) {
+                ii => {
+                    let inst = &f.insts[blk.insts[ii] as usize];
+                    if(inst.dead) { continue() };
+                    let op = inst.op;
+                    if(op == 1u8 or { op == 8u8 } or { op == 15u8 } or { op == 18u8 }
+                        or { op == 19u8 } or { op == 22u8 } or { op == 23u8 } or { op == 28u8 }
+                        or { op == OP_ADD_IMM_I64 } or { op == OP_SUB_IMM_I64 }
+                        or { op == OP_MUL_IMM_I64 } or { op == OP_LOAD_FIELD }
+                        or { op == OP_SREM_IMM_I64 } or { op == OP_ADD_IMM_F32 }) {
+                        bump_use(&mut uses, inst.a);
+                    } else if(op == 5u8 or { op == 6u8 } or { op == 7u8 } or { op == 14u8 }
+                        or { op == 16u8 } or { op == 29u8 } or { op == 31u8 }
+                        or { op == OP_ADD_I64 } or { op == OP_SUB_I64 } or { op == OP_ADD_F32 }
+                        or { op == OP_SUB_F32 } or { op == OP_MUL_F32 } or { op == OP_STORE_FIELD }
+                        or { op == OP_LOAD_INDEXED }) {
+                        bump_use(&mut uses, inst.a);
+                        bump_use(&mut uses, inst.b);
+                    } else if(op == 9u8 or { op == 10u8 } or { op == 17u8 } or { op == 20u8 }
+                        or { op == 21u8 } or { op == 30u8 } or { op == OP_STORE_INDEXED }) {
+                        bump_use(&mut uses, inst.a);
+                        bump_use(&mut uses, inst.b);
+                        bump_use(&mut uses, inst.c);
+                    } else if(op == 12u8 or { op == 38u8 }) {
+                        bump_use(&mut uses, inst.b);
+                    } else if(op == 33u8 or { op == 34u8 } or { op == 36u8 } or { op == 37u8 }) {
+                        let st = inst.b as usize;
+                        let ln = inst.c as usize;
+                        for(0usize..ln) {
+                            k => if(st + k < f.args.len()) { bump_use(&mut uses, f.args[st + k]); };
+                        };
+                    } else if(op == 35u8) {
+                        bump_use(&mut uses, inst.a);
+                        let st = inst.b as usize;
+                        let ln = inst.c as usize;
+                        for(0usize..ln) {
+                            k => if(st + k < f.args.len()) { bump_use(&mut uses, f.args[st + k]); };
+                        };
+                    } else {};
+                }
+            };
+            let t = &blk.term;
+            if(t.tag == 1u8) { bump_use(&mut uses, t.a); }
+            else if(t.tag == 2u8) {
+                let st = t.b as usize;
+                let ln = t.c as usize;
+                for(0usize..ln) {
+                    k => if(st + k < f.args.len()) { bump_use(&mut uses, f.args[st + k]); };
+                };
+            } else if(t.tag == 3u8) {
+                bump_use(&mut uses, t.a);
+                let st1 = t.c as usize;
+                let ln1 = t.d as usize;
+                for(0usize..ln1) {
+                    k => if(st1 + k < f.args.len()) { bump_use(&mut uses, f.args[st1 + k]); };
+                };
+                let st2 = t.f as usize;
+                let ln2 = t.g as usize;
+                for(0usize..ln2) {
+                    k => if(st2 + k < f.args.len()) { bump_use(&mut uses, f.args[st2 + k]); };
+                };
+            } else if(t.tag == 4u8) {
+                bump_use(&mut uses, t.a);
+                let st = t.c as usize;
+                let ln = t.d as usize;
+                for(0usize..ln) {
+                    k => if(st + k < f.args.len()) { bump_use(&mut uses, f.args[st + k]); };
+                };
+            } else if(t.tag >= TERM_CMP_BR_LT_I64 and { t.tag <= TERM_CMP_BR_ULT_I64 }) {
+                bump_use(&mut uses, t.a);
+                bump_use(&mut uses, t.d);
+            } else {};
+        }
+    };
+    uses
+}
+
+pub fn opt_gbc_fn(f: &mut GbcFn, stats: &mut GbcOptStats) {
+    let nregs = f.val_tys.len();
+    let nblks = f.blocks.len();
+    let nslots = f.slot_tys.len();
+    if(nblks == 0usize) { return((), @opt_gbc_fn) };
+
+    // 1. Def-count, def-block, and def-inst analysis for SSA soundness.
+    let mut def_cnt: Vec<u32> = Vec::with_capacity(nregs);
+    let mut def_blk: Vec<u32> = Vec::with_capacity(nregs);
+    let mut def_inst: Vec<u32> = Vec::with_capacity(nregs);
+    let mut alias: Vec<u32> = Vec::with_capacity(nregs);
+    let mut const_ok: Vec<Bool> = Vec::with_capacity(nregs);
+    let mut const_val: Vec<u64> = Vec::with_capacity(nregs);
+    for(0usize..nregs) {
+        r => {
+            Vec::push(&mut def_cnt, 0u32);
+            Vec::push(&mut def_blk, GBC_NONE_U32);
+            Vec::push(&mut def_inst, GBC_NONE_U32);
+            Vec::push(&mut alias, r as u32);
+            Vec::push(&mut const_ok, false);
+            Vec::push(&mut const_val, 0u64);
+        }
+    };
+    for(0usize..f.params.len()) {
+        i => {
+            let r = f.params[i] as usize;
+            if(r < nregs) {
+                def_cnt[r] = 2u32;
+                def_blk[r] = 0u32;
+            };
+        }
+    };
+    for(0usize..nblks) {
+        bi => {
+            for(0usize..f.blocks[bi].params.len()) {
+                k => {
+                    let r = f.blocks[bi].params[k] as usize;
+                    if(r < nregs) { def_cnt[r] = 2u32; };
+                }
+            };
+            for(0usize..f.blocks[bi].insts.len()) {
+                ii => {
+                    let iid = f.blocks[bi].insts[ii] as usize;
+                    let inst = &f.insts[iid];
+                    if(not(inst.dead) and { inst.res != GBC_NONE_U32 }
+                        and { (inst.res as usize) < nregs }) {
+                        let r = inst.res as usize;
+                        def_cnt[r] = def_cnt[r] + 1u32;
+                        def_blk[r] = bi as u32;
+                        def_inst[r] = iid as u32;
+                    };
+                }
+            };
+        }
+    };
+
+    // 2. Entry-block single-store slot promotion & intra-block redundant SlotLoad forwarding.
+    if(nslots > 0usize) {
+        let mut s_stores: Vec<u32> = Vec::with_capacity(nslots);
+        let mut s_store_blk: Vec<u32> = Vec::with_capacity(nslots);
+        let mut s_store_val: Vec<u32> = Vec::with_capacity(nslots);
+        for(0usize..nslots) {
+            _ => {
+                Vec::push(&mut s_stores, 0u32);
+                Vec::push(&mut s_store_blk, GBC_NONE_U32);
+                Vec::push(&mut s_store_val, GBC_NONE_U32);
+            }
+        };
+        for(0usize..nblks) {
+            bi => for(0usize..f.blocks[bi].insts.len()) {
+                ii => {
+                    let iid = f.blocks[bi].insts[ii] as usize;
+                    let inst = &f.insts[iid];
+                    if(not(inst.dead) and { inst.op == 12u8 } and { (inst.a as usize) < nslots }) {
+                        let si = inst.a as usize;
+                        s_stores[si] = s_stores[si] + 1u32;
+                        s_store_blk[si] = bi as u32;
+                        s_store_val[si] = inst.b;
+                    };
+                }
+            };
+        };
+        // Promote slots stored once in block 0 with a block-0 dominating SSA value (or fn param).
+        for(0usize..nblks) {
+            bi => {
+                let mut cur_val: Vec<u32> = Vec::with_capacity(nslots);
+                let mut cur_store_iid: Vec<u32> = Vec::with_capacity(nslots);
+                for(0usize..nslots) {
+                    si => {
+                        let dom_v = if(s_stores[si] == 1u32 and { s_store_blk[si] == 0u32 }
+                            and { s_store_val[si] != GBC_NONE_U32 }
+                            and { (s_store_val[si] as usize) < nregs }
+                            and { def_blk[s_store_val[si] as usize] == 0u32 } and { bi > 0usize }) {
+                            s_store_val[si]
+                        } else {
+                            GBC_NONE_U32
+                        };
+                        Vec::push(&mut cur_val, dom_v);
+                        Vec::push(&mut cur_store_iid, GBC_NONE_U32);
+                    }
+                };
+                for(0usize..f.blocks[bi].insts.len()) {
+                    ii => {
+                        let iid = f.blocks[bi].insts[ii] as usize;
+                        if(f.insts[iid].dead) { continue() };
+                        let op = f.insts[iid].op;
+                        if(op == 12u8 and { (f.insts[iid].a as usize) < nslots }) {
+                            let si = f.insts[iid].a as usize;
+                            // Overwriting an unread store in the same block kills the previous store.
+                            if(cur_store_iid[si] != GBC_NONE_U32) {
+                                f.insts[cur_store_iid[si] as usize].dead = true;
+                                stats.dead_eliminated = stats.dead_eliminated + 1usize;
+                            };
+                            cur_val[si] = f.insts[iid].b;
+                            cur_store_iid[si] = iid as u32;
+                        } else if(op == 11u8 and { (f.insts[iid].a as usize) < nslots }) {
+                            let si = f.insts[iid].a as usize;
+                            if(cur_val[si] != GBC_NONE_U32) {
+                                let v = cur_val[si];
+                                let r = f.insts[iid].res;
+                                if(r != GBC_NONE_U32 and { (r as usize) < nregs }
+                                    and { def_cnt[r as usize] == 1u32 }
+                                    and { f.val_tys[r as usize] == f.val_tys[v as usize] }) {
+                                    f.insts[iid].op = 1u8; // Copy
+                                    f.insts[iid].a = v;
+                                    alias[r as usize] = v;
+                                    stats.copies_propagated = stats.copies_propagated + 1usize;
+                                };
+                            };
+                            cur_store_iid[si] = GBC_NONE_U32;
+                        } else {};
+                    }
+                };
+            }
+        };
+    };
+
+    // 3. Copy propagation + Constant Folding + Algebraic identities (2 passes for cascading folds).
+    for(0usize..2usize) {
+        _ => {
+            for(0usize..nblks) {
+                bi => {
+                    for(0usize..f.blocks[bi].insts.len()) {
+                        ii => {
+                            let iid = f.blocks[bi].insts[ii] as usize;
+                            if(f.insts[iid].dead) { continue() };
+                            rewrite_inst_uses(f, iid, &alias, &mut stats.copies_propagated);
+                            let inst = f.insts[iid];
+                            let r = inst.res;
+                            let ssa_ok = r != GBC_NONE_U32 and { (r as usize) < nregs }
+                                and { def_cnt[r as usize] == 1u32 };
+                            if(inst.op == 1u8 and { ssa_ok }) {
+                                let src = resolve_alias(&alias, inst.a);
+                                alias[r as usize] = src;
+                                if((src as usize) < nregs and { const_ok[src as usize] }) {
+                                    const_ok[r as usize] = true;
+                                    const_val[r as usize] = const_val[src as usize];
+                                };
+                            } else if((inst.op == 2u8 or { inst.op == 3u8 } or { inst.op == 4u8 })
+                                and { ssa_ok }) {
+                                const_ok[r as usize] = true;
+                                const_val[r as usize] = inst.imm;
+                            } else if(inst.op == 5u8 and { ssa_ok }) {
+                                let ca = (inst.a as usize) < nregs
+                                    and { const_ok[inst.a as usize] };
+                                let cb = (inst.b as usize) < nregs
+                                    and { const_ok[inst.b as usize] };
+                                if(ca and { cb }) {
+                                    let va = const_val[inst.a as usize];
+                                    let vb = const_val[inst.b as usize];
+                                    match(eval_bin(inst.sub as u8, inst.ty, va, vb)) {
+                                        Ok(folded) => {
+                                            f.insts[iid].op = if(inst.ty == TY_F32) { 3u8 }
+                                            else if(inst.ty == TY_F64) { 4u8 }
+                                            else { 2u8 };
+                                            f.insts[iid].sub = 0u32;
+                                            f.insts[iid].a = 0u32;
+                                            f.insts[iid].b = 0u32;
+                                            f.insts[iid].imm = folded;
+                                            const_ok[r as usize] = true;
+                                            const_val[r as usize] = folded;
+                                            stats.const_folded = stats.const_folded + 1usize;
+                                        },
+                                        Err(_) => {}
+                                    };
+                                } else if(inst.ty == TY_I64 and { cb }) {
+                                    let vb = const_val[inst.b as usize];
+                                    if((inst.sub == 0u32 or { inst.sub == 1u32 })
+                                        and { vb == 0u64 }) {
+                                        f.insts[iid].op = 1u8;
+                                        f.insts[iid].b = 0u32;
+                                        alias[r as usize] = resolve_alias(&alias, inst.a);
+                                        stats.const_folded = stats.const_folded + 1usize;
+                                    } else if(inst.sub == 2u32 and { vb == 1u64 }) {
+                                        f.insts[iid].op = 1u8;
+                                        f.insts[iid].b = 0u32;
+                                        alias[r as usize] = resolve_alias(&alias, inst.a);
+                                        stats.const_folded = stats.const_folded + 1usize;
+                                    } else if(inst.sub == 2u32 and { vb == 0u64 }) {
+                                        f.insts[iid].op = 2u8;
+                                        f.insts[iid].a = 0u32;
+                                        f.insts[iid].b = 0u32;
+                                        f.insts[iid].imm = 0u64;
+                                        const_ok[r as usize] = true;
+                                        const_val[r as usize] = 0u64;
+                                        stats.const_folded = stats.const_folded + 1usize;
+                                    } else {};
+                                } else {};
+                            } else if(inst.op == 7u8 and { ssa_ok }) {
+                                let ca = (inst.a as usize) < nregs
+                                    and { const_ok[inst.a as usize] };
+                                let cb = (inst.b as usize) < nregs
+                                    and { const_ok[inst.b as usize] };
+                                if(ca and { cb }) {
+                                    let aty = f.val_tys[inst.a as usize];
+                                    let cv = if(eval_cmp(
+                                        inst.sub as u8,
+                                        aty,
+                                        const_val[inst.a as usize],
+                                        const_val[inst.b as usize]
+                                    )) { 1u64 } else { 0u64 };
+                                    f.insts[iid].op = 2u8;
+                                    f.insts[iid].sub = 0u32;
+                                    f.insts[iid].a = 0u32;
+                                    f.insts[iid].b = 0u32;
+                                    f.insts[iid].imm = cv;
+                                    const_ok[r as usize] = true;
+                                    const_val[r as usize] = cv;
+                                    stats.const_folded = stats.const_folded + 1usize;
+                                };
+                            } else if(inst.op == 8u8 and { ssa_ok }) {
+                                if((inst.a as usize) < nregs and { const_ok[inst.a as usize] }) {
+                                    let sty = f.val_tys[inst.a as usize];
+                                    let cv = eval_cast(
+                                        inst.sub as u8, sty, inst.ty, const_val[inst.a as usize]
+                                    );
+                                    f.insts[iid].op = if(inst.ty == TY_F32) { 3u8 }
+                                    else if(inst.ty == TY_F64) { 4u8 }
+                                    else { 2u8 };
+                                    f.insts[iid].sub = 0u32;
+                                    f.insts[iid].a = 0u32;
+                                    f.insts[iid].imm = cv;
+                                    const_ok[r as usize] = true;
+                                    const_val[r as usize] = cv;
+                                    stats.const_folded = stats.const_folded + 1usize;
+                                };
+                            } else if(inst.op == 9u8 and { ssa_ok }) {
+                                if((inst.a as usize) < nregs and { const_ok[inst.a as usize] }) {
+                                    let pick = if(int_and(const_val[inst.a as usize], 1u64)
+                                        != 0u64) {
+                                        inst.b
+                                    } else {
+                                        inst.c
+                                    };
+                                    f.insts[iid].op = 1u8;
+                                    f.insts[iid].a = pick;
+                                    f.insts[iid].b = 0u32;
+                                    f.insts[iid].c = 0u32;
+                                    alias[r as usize] = resolve_alias(&alias, pick);
+                                    stats.const_folded = stats.const_folded + 1usize;
+                                };
+                            } else {};
+                        }
+                    };
+                    rewrite_term_uses(f, bi, &alias, &mut stats.copies_propagated);
+                    // Fold CondBr with known constant condition into unconditional Br.
+                    if(f.blocks[bi].term.tag == 3u8) {
+                        let cr = f.blocks[bi].term.a as usize;
+                        if(cr < nregs and { const_ok[cr] }) {
+                            let take_t = int_and(const_val[cr], 1u64) != 0u64;
+                            let t = f.blocks[bi].term;
+                            if(take_t) {
+                                f.blocks[bi].term = GbcTerm {
+                                    tag: 2u8, a: t.b, b: t.c, c: t.d,
+                                    d: 0u32, e: 0u32, f: 0u32, g: 0u32
+                                };
+                            } else {
+                                f.blocks[bi].term = GbcTerm {
+                                    tag: 2u8, a: t.e, b: t.f, c: t.g,
+                                    d: 0u32, e: 0u32, f: 0u32, g: 0u32
+                                };
+                            };
+                            stats.const_folded = stats.const_folded + 1usize;
+                        };
+                    };
+                }
+            };
+        }
+    };
+
+    // 4. Loop-Invariant Code Motion (LICM): detect loop blocks via back-edges and hoist
+    //    pure invariant constants / address ops / entry-operand ops to entry block 0.
+    let mut in_loop: Vec<Bool> = Vec::with_capacity(nblks);
+    for(0usize..nblks) { _ => Vec::push(&mut in_loop, false); };
+    for(0usize..nblks) {
+        bi => {
+            let t = f.blocks[bi].term;
+            if(t.tag == 2u8 and { (t.a as usize) <= bi }) {
+                for((t.a as usize)..(bi + 1usize)) { k => in_loop[k] = true; };
+            } else if(t.tag == 3u8) {
+                if((t.b as usize) <= bi) {
+                    for((t.b as usize)..(bi + 1usize)) { k => in_loop[k] = true; };
+                };
+                if((t.e as usize) <= bi) {
+                    for((t.e as usize)..(bi + 1usize)) { k => in_loop[k] = true; };
+                };
+            } else {};
+        }
+    };
+    for(1usize..nblks) {
+        bi => {
+            if(not(in_loop[bi])) { continue() };
+            let mut kept: Vec<u32> = Vec::with_capacity(f.blocks[bi].insts.len());
+            for(0usize..f.blocks[bi].insts.len()) {
+                ii => {
+                    let iid_u32 = f.blocks[bi].insts[ii];
+                    let inst = &f.insts[iid_u32 as usize];
+                    let r = inst.res;
+                    let can_hoist_const = not(inst.dead) and { r != GBC_NONE_U32 }
+                        and { (r as usize) < nregs } and { def_cnt[r as usize] == 1u32 }
+                        and {
+                            inst.op == 2u8 or { inst.op == 3u8 } or { inst.op == 4u8 }
+                                or { inst.op == 24u8 } or { inst.op == 25u8 } or { inst.op == 26u8 }
+                        };
+                    let can_hoist_pure = not(can_hoist_const) and { not(inst.dead) }
+                        and { r != GBC_NONE_U32 } and { (r as usize) < nregs }
+                        and { def_cnt[r as usize] == 1u32 } and { inst_is_pure(inst) }
+                        and { inst.op == 5u8 or { inst.op == 7u8 } or { inst.op == 8u8 } }
+                        and { (inst.a as usize) < nregs and { def_blk[inst.a as usize] == 0u32 } }
+                        and {
+                            inst.op == 8u8
+                                or {
+                                    (inst.b as usize) < nregs
+                                        and { def_blk[inst.b as usize] == 0u32 }
+                                }
+                        };
+                    if(can_hoist_const or { can_hoist_pure }) {
+                        Vec::push(&mut f.blocks[0].insts, iid_u32);
+                        def_blk[r as usize] = 0u32;
+                        stats.hoisted_invariant = stats.hoisted_invariant + 1usize;
+                    } else {
+                        Vec::push(&mut kept, iid_u32);
+                    };
+                }
+            };
+            Vec::clear(&mut f.blocks[bi].insts);
+            for(0usize..kept.len()) { k => Vec::push(&mut f.blocks[bi].insts, kept[k]); };
+        }
+    };
+
+    // 5. Fused Superinstructions (`LoadField`, `StoreField`, `AddImmI64`, `SubImmI64`,
+    //    `MulImmI64`, `AddI64`, `SubI64`, `AddF32`, `SubF32`, `MulF32`, `SlotAddImmI64`)
+    //    and Fused Compare-and-Branch Terminators (`TERM_CMP_BR_*`).
+    for(0usize..nblks) {
+        bi => {
+            for(0usize..f.blocks[bi].insts.len()) {
+                ii => {
+                    let iid = f.blocks[bi].insts[ii] as usize;
+                    if(f.insts[iid].dead) { continue() };
+                    let inst = f.insts[iid];
+                    if(inst.op == 5u8 and { inst.ty == TY_I64 }) {
+                        let ca = (inst.a as usize) < nregs and { const_ok[inst.a as usize] };
+                        let cb = (inst.b as usize) < nregs and { const_ok[inst.b as usize] };
+                        if(inst.sub == 0u32 and { cb }) {
+                            f.insts[iid].op = OP_ADD_IMM_I64;
+                            f.insts[iid].imm = const_val[inst.b as usize];
+                            f.insts[iid].b = 0u32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 0u32 and { ca }) {
+                            f.insts[iid].op = OP_ADD_IMM_I64;
+                            f.insts[iid].a = inst.b;
+                            f.insts[iid].imm = const_val[inst.a as usize];
+                            f.insts[iid].b = 0u32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 1u32 and { cb }) {
+                            f.insts[iid].op = OP_SUB_IMM_I64;
+                            f.insts[iid].imm = const_val[inst.b as usize];
+                            f.insts[iid].b = 0u32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 2u32 and { cb }) {
+                            f.insts[iid].op = OP_MUL_IMM_I64;
+                            f.insts[iid].imm = const_val[inst.b as usize];
+                            f.insts[iid].b = 0u32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 2u32 and { ca }) {
+                            f.insts[iid].op = OP_MUL_IMM_I64;
+                            f.insts[iid].a = inst.b;
+                            f.insts[iid].imm = const_val[inst.a as usize];
+                            f.insts[iid].b = 0u32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 5u32 and { cb }
+                            and { const_val[inst.b as usize] != 0u64 }) {
+                            f.insts[iid].op = OP_SREM_IMM_I64;
+                            f.insts[iid].imm = const_val[inst.b as usize];
+                            f.insts[iid].b = 0u32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 0u32) {
+                            f.insts[iid].op = OP_ADD_I64;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 1u32) {
+                            f.insts[iid].op = OP_SUB_I64;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else {};
+                    } else if(inst.op == 5u8 and { inst.ty == TY_F32 }) {
+                        let ca = (inst.a as usize) < nregs and { const_ok[inst.a as usize] };
+                        let cb = (inst.b as usize) < nregs and { const_ok[inst.b as usize] };
+                        if(inst.sub == 13u32 and { cb }) {
+                            f.insts[iid].op = OP_ADD_IMM_F32;
+                            f.insts[iid].imm = const_val[inst.b as usize];
+                            f.insts[iid].b = 0u32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 13u32 and { ca }) {
+                            f.insts[iid].op = OP_ADD_IMM_F32;
+                            f.insts[iid].a = inst.b;
+                            f.insts[iid].imm = const_val[inst.a as usize];
+                            f.insts[iid].b = 0u32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 13u32) {
+                            f.insts[iid].op = OP_ADD_F32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 14u32) {
+                            f.insts[iid].op = OP_SUB_F32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else if(inst.sub == 15u32) {
+                            f.insts[iid].op = OP_MUL_F32;
+                            stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        } else {};
+                    } else if(inst.op == 15u8) {
+                        // Fuse `PtrAdd(base, const_off)` + `Load` -> `OP_LOAD_FIELD`, or
+                        // `PtrAdd(base, dyn_off)` + `Load` -> `OP_LOAD_INDEXED`.
+                        let w = ty_byte_width(inst.ty) as u32;
+                        let mut base = inst.a;
+                        let mut off = 0u64;
+                        let mut is_indexed = false;
+                        let mut off_reg = 0u32;
+                        let pa = inst.a as usize;
+                        if(pa < nregs and { def_cnt[pa] == 1u32 }
+                            and { def_blk[pa] == (bi as u32) }) {
+                            let piid = def_inst[pa] as usize;
+                            let pinst = f.insts[piid];
+                            if(not(pinst.dead) and { pinst.op == 14u8 }
+                                and { (pinst.b as usize) < nregs }) {
+                                if(const_ok[pinst.b as usize]) {
+                                    let delta = sign_extend_u64(
+                                        const_val[pinst.b as usize], f.val_tys[pinst.b as usize]
+                                    );
+                                    if(delta >= 0i64 and { delta <= 4294967295i64 }) {
+                                        base = pinst.a;
+                                        off = delta as u64;
+                                    };
+                                } else if(f.val_tys[pinst.b as usize] == TY_I64) {
+                                    base = pinst.a;
+                                    off_reg = pinst.b;
+                                    is_indexed = true;
+                                } else {};
+                            };
+                        };
+                        if(is_indexed) {
+                            f.insts[iid].op = OP_LOAD_INDEXED;
+                            f.insts[iid].a = base;
+                            f.insts[iid].b = off_reg;
+                            f.insts[iid].sub = w;
+                        } else {
+                            f.insts[iid].op = OP_LOAD_FIELD;
+                            f.insts[iid].a = base;
+                            f.insts[iid].sub = w;
+                            f.insts[iid].imm = off;
+                        };
+                        stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                    } else if(inst.op == 16u8) {
+                        // Fuse `PtrAdd(base, const_off)` + `Store` -> `OP_STORE_FIELD`, or
+                        // `PtrAdd(base, dyn_off)` + `Store` -> `OP_STORE_INDEXED`.
+                        let w = ty_byte_width(f.val_tys[inst.b as usize]) as u32;
+                        let mut base = inst.a;
+                        let mut off = 0u64;
+                        let mut is_indexed = false;
+                        let mut off_reg = 0u32;
+                        let pa = inst.a as usize;
+                        if(pa < nregs and { def_cnt[pa] == 1u32 }
+                            and { def_blk[pa] == (bi as u32) }) {
+                            let piid = def_inst[pa] as usize;
+                            let pinst = f.insts[piid];
+                            if(not(pinst.dead) and { pinst.op == 14u8 }
+                                and { (pinst.b as usize) < nregs }) {
+                                if(const_ok[pinst.b as usize]) {
+                                    let delta = sign_extend_u64(
+                                        const_val[pinst.b as usize], f.val_tys[pinst.b as usize]
+                                    );
+                                    if(delta >= 0i64 and { delta <= 4294967295i64 }) {
+                                        base = pinst.a;
+                                        off = delta as u64;
+                                    };
+                                } else if(f.val_tys[pinst.b as usize] == TY_I64) {
+                                    base = pinst.a;
+                                    off_reg = pinst.b;
+                                    is_indexed = true;
+                                } else {};
+                            };
+                        };
+                        if(is_indexed) {
+                            f.insts[iid].op = OP_STORE_INDEXED;
+                            f.insts[iid].c = inst.b;
+                            f.insts[iid].a = base;
+                            f.insts[iid].b = off_reg;
+                            f.insts[iid].sub = w;
+                        } else {
+                            f.insts[iid].op = OP_STORE_FIELD;
+                            f.insts[iid].a = base;
+                            f.insts[iid].sub = w;
+                            f.insts[iid].imm = off;
+                        };
+                        stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                    } else {};
+                }
+            };
+        }
+    };
+
+    // Fuse `SlotLoad(s) -> r1; OP_ADD_IMM_I64(r1, k) -> r2; SlotStore(s, r2)` into `OP_SLOT_ADD_IMM_I64`
+    // and fuse `Cmp(I64) + CondBr` into `TERM_CMP_BR_*`.
+    let uses_pre = count_all_uses(f);
+    for(0usize..nblks) {
+        bi => {
+            let blen = f.blocks[bi].insts.len();
+            if(blen >= 3usize) {
+                let mut ii = 0usize;
+                while({ ii + 2usize < blen }) {
+                    let i0 = f.blocks[bi].insts[ii] as usize;
+                    let i1 = f.blocks[bi].insts[ii + 1usize] as usize;
+                    let i2 = f.blocks[bi].insts[ii + 2usize] as usize;
+                    let a0 = f.insts[i0];
+                    let a1 = f.insts[i1];
+                    let a2 = f.insts[i2];
+                    if(not(a0.dead) and { not(a1.dead) } and { not(a2.dead) } and { a0.op == 11u8 }
+                        and { a1.op == OP_ADD_IMM_I64 } and { a2.op == 12u8 } and { a0.a == a2.a }
+                        and { (a0.a as usize) < nslots } and { f.slot_tys[a0.a as usize] == TY_I64 }
+                        and { a1.a == a0.res } and { a2.b == a1.res }
+                        and { (a0.res as usize) < nregs and { uses_pre[a0.res as usize] == 1u32 } }
+                        and {
+                            (a1.res as usize) < nregs and { uses_pre[a1.res as usize] == 1u32 }
+                        }) {
+                        f.insts[i0].dead = true;
+                        f.insts[i1].dead = true;
+                        f.insts[i2].op = OP_SLOT_ADD_IMM_I64;
+                        f.insts[i2].a = a0.a;
+                        f.insts[i2].b = 0u32;
+                        f.insts[i2].imm = a1.imm;
+                        stats.fused_superinsts = stats.fused_superinsts + 1usize;
+                        ii = ii + 3usize;
+                    } else {
+                        ii = ii + 1usize;
+                    };
+                };
+            };
+            // Fuse trailing `Cmp(I64)` + `CondBr` (when no block args).
+            let term = f.blocks[bi].term;
+            if(term.tag == 3u8 and { term.d == 0u32 } and { term.g == 0u32 }
+                and { blen > 0usize }) {
+                let cr = term.a as usize;
+                let last_iid = f.blocks[bi].insts[blen - 1usize] as usize;
+                let cinst = f.insts[last_iid];
+                if(not(cinst.dead) and { cinst.op == 7u8 } and { cinst.res == term.a }
+                    and { cr < nregs } and { uses_pre[cr] == 1u32 }
+                    and { (cinst.a as usize) < nregs }
+                    and { f.val_tys[cinst.a as usize] == TY_I64 }) {
+                    let mut ftag = 0u8;
+                    let mut lhs = cinst.a;
+                    let mut rhs = cinst.b;
+                    if(cinst.sub == 2u32) { ftag = TERM_CMP_BR_LT_I64; }
+                    else if(cinst.sub == 3u32) { ftag = TERM_CMP_BR_LE_I64; }
+                    else if(cinst.sub == 0u32) { ftag = TERM_CMP_BR_EQ_I64; }
+                    else if(cinst.sub == 1u32) { ftag = TERM_CMP_BR_NE_I64; }
+                    else if(cinst.sub == 6u32) { ftag = TERM_CMP_BR_ULT_I64; }
+                    else if(cinst.sub == 4u32) {
+                        ftag = TERM_CMP_BR_LT_I64;
+                        lhs = cinst.b;
+                        rhs = cinst.a;
+                    } else if(cinst.sub == 5u32) {
+                        ftag = TERM_CMP_BR_LE_I64;
+                        lhs = cinst.b;
+                        rhs = cinst.a;
+                    } else {};
+                    if(ftag != 0u8) {
+                        f.insts[last_iid].dead = true;
+                        f.blocks[bi].term = GbcTerm {
+                            tag: ftag,
+                            a: lhs,
+                            b: term.b,
+                            c: 0u32,
+                            d: rhs,
+                            e: term.e,
+                            f: 0u32,
+                            g: 0u32
+                        };
+                        stats.fused_branches = stats.fused_branches + 1usize;
+                    };
+                };
+            };
+        }
+    };
+
+    // 6. Iterative Dead Code Elimination (DCE) & block instruction compaction.
+    for(0usize..3usize) {
+        _ => {
+            let uses = count_all_uses(f);
+            let mut killed = false;
+            for(0usize..nblks) {
+                bi => for(0usize..f.blocks[bi].insts.len()) {
+                    ii => {
+                        let iid = f.blocks[bi].insts[ii] as usize;
+                        let inst = &f.insts[iid];
+                        if(not(inst.dead) and { inst.res != GBC_NONE_U32 }
+                            and { (inst.res as usize) < nregs }
+                            and { uses[inst.res as usize] == 0u32 } and { inst_is_pure(inst) }) {
+                            f.insts[iid].dead = true;
+                            stats.dead_eliminated = stats.dead_eliminated + 1usize;
+                            killed = true;
+                        };
+                    }
+                };
+            };
+            if(not(killed)) { break(()) };
+        }
+    };
+    for(0usize..nblks) {
+        bi => {
+            let mut compact: Vec<u32> = Vec::with_capacity(f.blocks[bi].insts.len());
+            for(0usize..f.blocks[bi].insts.len()) {
+                ii => {
+                    let iid = f.blocks[bi].insts[ii];
+                    if(not(f.insts[iid as usize].dead)) { Vec::push(&mut compact, iid); };
+                }
+            };
+            Vec::clear(&mut f.blocks[bi].insts);
+            for(0usize..compact.len()) { k => Vec::push(&mut f.blocks[bi].insts, compact[k]); };
+        }
+    };
+}
+

@@ -1,0 +1,1165 @@
+// `nexus_script::nexus_host` — Nexus In-World & `NexusDb` Host Adapter (`vm::GbcHost`).
+//
+// Implements the Nexus host externs (`sc_*`, `db_*`, `nexus_db_*`, `nexus_log_*`),
+// direct `NexusDb` cross-slot helpers, zero-marshaling struct interop, script string
+// handle pool, and command queue on top of the standalone `packages/vm` runtime.
+
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
+use std::vec::{Vec};
+use covey_math::{Vec3, Color, clamp_f32};
+use nexus_db::{NexusDb, RefId, FieldDrive, FieldVal, MoveOp, FT_BOOL, FT_I64, FT_F32, FT_VEC3,
+    FT_STRING, table_id_from_name};
+use vm::{GbcModule, GbcMem, GbcHost, GbcHostError, u64_of_i64, i64_of_u64, f32_from_u64,
+    u64_from_f32};
+use vm::math::{floor_f32, ceil_f32};
+use super::api::{ScriptContext, ScriptCommand, ScriptConsole, PendingSignal, MAX_COMMANDS_PER_TICK,
+    MAX_PENDING_SIGNALS, LOG_INFO};
+
+pub const NEXUS_TRAP_COMMAND_LIMIT: u32 = 1u32;
+pub const STR_HANDLE_TAG: u64 = 1073741824u64; // 0x4000_0000 -> script string handle tag
+
+fn f32_to_clean_str(x: f32) -> String {
+    let neg = x < 0.0f32;
+    let ax = if(neg) { 0.0f32 - x } else { x };
+    let scaled = (ax * 100.0f32 + 0.5f32) as i64;
+    let whole = scaled / 100i64;
+    let frac = scaled - whole * 100i64;
+    let mut s = String::with_capacity(16);
+    if(neg and { scaled > 0i64 }) { s.push('-'); };
+    s.push_str(whole.to_string().as_str());
+    if(frac > 0i64) {
+        s.push('.');
+        if(frac < 10i64) { s.push('0'); };
+        s.push_str(frac.to_string().as_str());
+    };
+    s
+}
+
+pub fn intern_str_pool(str_pool: &mut Vec<String>, s: String) -> u64 {
+    let idx = str_pool.len();
+    Vec::push(str_pool, s);
+    int_or(int_shl(STR_HANDLE_TAG, 32u64), idx as u64)
+}
+
+pub fn resolve_str_pool(str_pool: &Vec<String>, hdl: u64) -> String {
+    if(int_shr(hdl, 32u64) == STR_HANDLE_TAG) {
+        let idx = int_and(hdl, 4294967295u64) as usize;
+        if(idx < str_pool.len()) {
+            return(String::from(String::as_str(&str_pool[idx])), @resolve_str_pool)
+        };
+    };
+    String::new()
+}
+
+// Zero-marshaling ABI-3 Vec3 (12 bytes: [f32; 3] at offsets 0, 4, 8).
+pub fn read_vec3(mem: &GbcMem, ptr: u64) -> Result<Vec3, String> {
+    let x = mem.read_f32(ptr) else { e => return(Err(e), @read_vec3) };
+    let p4 = GbcMem::ptr_add(ptr, 4i64) else { e => return(Err(e), @read_vec3) };
+    let y = mem.read_f32(p4) else { e => return(Err(e), @read_vec3) };
+    let p8 = GbcMem::ptr_add(ptr, 8i64) else { e => return(Err(e), @read_vec3) };
+    let z = mem.read_f32(p8) else { e => return(Err(e), @read_vec3) };
+    Ok(Vec3::new(x, y, z))
+}
+
+pub fn write_vec3(mem: &mut GbcMem, ptr: u64, v: Vec3) -> Result<(), String> {
+    mem.write_f32(ptr, v.x) else { e => return(Err(e), @write_vec3) };
+    let p4 = GbcMem::ptr_add(ptr, 4i64) else { e => return(Err(e), @write_vec3) };
+    mem.write_f32(p4, v.y) else { e => return(Err(e), @write_vec3) };
+    let p8 = GbcMem::ptr_add(ptr, 8i64) else { e => return(Err(e), @write_vec3) };
+    mem.write_f32(p8, v.z)
+}
+
+// =========================================================================
+// Direct NexusDb Cross-Slot Helpers (Zero Shadow-World Copy!)
+// =========================================================================
+
+fn db_find_slot_by_name(db: &NexusDb, name: &str) -> Option<u64> {
+    let tid = table_id_from_name(&String::from("EntityMeta"));
+    let ti = db.table_index(tid) else { return(None, @db_find_slot_by_name) };
+    let ci = db.tables[ti].schema.find_col("name") else { return(None, @db_find_slot_by_name) };
+    let t = &db.tables[ti];
+    for(0usize..t.refs.len()) {
+        r => {
+            let rref = t.refs[r];
+            match(t.get_cell(rref, ci)) {
+                Some(FieldVal::String(s)) => {
+                    if(String::as_str(&s) == name) {
+                        return(Some(rref.raw), @db_find_slot_by_name)
+                    };
+                },
+                _ => {}
+            };
+        }
+    };
+    None
+}
+
+fn db_slot_exists(db: &NexusDb, slot_id: u64) -> Bool {
+    let tid = table_id_from_name(&String::from("EntityMeta"));
+    let ti = db.table_index(tid) else { return(false, @db_slot_exists) };
+    db.tables[ti].row_of(RefId::new(slot_id)).is_some()
+}
+
+fn db_get_slot_pos(db: &NexusDb, slot_id: u64) -> Vec3 {
+    let rref = RefId::new(slot_id);
+    let b_tid = table_id_from_name(&String::from("DynamicBody"));
+    if(db.table_index(b_tid)) {
+        ti => if(db.tables[ti].schema.find_col("pos")) {
+            ci => match(db.tables[ti].get_cell(rref, ci)) {
+                Some(FieldVal::Vec3(v)) => return(v, @db_get_slot_pos),
+                _ => {}
+            };
+        };
+    };
+    let t_tid = table_id_from_name(&String::from("Transform"));
+    if(db.table_index(t_tid)) {
+        ti => if(db.tables[ti].schema.find_col("pos")) {
+            ci => match(db.tables[ti].get_cell(rref, ci)) {
+                Some(FieldVal::Vec3(v)) => return(v, @db_get_slot_pos),
+                _ => {}
+            };
+        };
+    };
+    if(db.tree.ref_to_node.get(slot_id)) {
+        ni => {
+            let n = &db.tree.nodes[ni];
+            return(if(n.dirty) { n.local_pos } else { n.world_pos }, @db_get_slot_pos)
+        }
+    };
+    Vec3::ZERO
+}
+
+fn db_set_slot_pos(db: &mut NexusDb, slot_id: u64, p: Vec3) {
+    let rref = RefId::new(slot_id);
+    let mut wrote = false;
+    let b_tid = table_id_from_name(&String::from("DynamicBody"));
+    if(db.table_index(b_tid)) {
+        ti => if(db.tables[ti].row_of(rref).is_some()) {
+            if(db.tables[ti].schema.find_col("pos")) {
+                ci => {
+                    let _ = db.set_cell_local(b_tid, rref, ci, FieldVal::Vec3(p));
+                    wrote = true;
+                }
+            };
+        };
+    };
+    let t_tid = table_id_from_name(&String::from("Transform"));
+    if(db.table_index(t_tid)) {
+        ti => if(db.tables[ti].row_of(rref).is_some()) {
+            if(db.tables[ti].schema.find_col("pos")) {
+                ci => {
+                    let _ = db.set_cell_local(t_tid, rref, ci, FieldVal::Vec3(p));
+                    wrote = true;
+                }
+            };
+        };
+    };
+    if(not(wrote) and { db_slot_exists(db, slot_id) }) {
+        if(db.table_index(t_tid)) {
+            ti => if(db.tables[ti].schema.find_col("pos")) {
+                ci => {
+                    let _ = db.insert_row(t_tid, rref);
+                    let _ = db.set_cell_local(t_tid, rref, ci, FieldVal::Vec3(p));
+                    wrote = true;
+                }
+            };
+        };
+        if(not(wrote)) {
+            if(db.table_index(b_tid)) {
+                ti => if(db.tables[ti].schema.find_col("pos")) {
+                    ci => {
+                        let _ = db.insert_row(b_tid, rref);
+                        let _ = db.set_cell_local(b_tid, rref, ci, FieldVal::Vec3(p));
+                    }
+                };
+            };
+        };
+    };
+    if(db.tree.ref_to_node.get(slot_id)) {
+        ni => {
+            let rot = db.tree.nodes[ni].local_rot;
+            let sc = db.tree.nodes[ni].local_scale;
+            db.tree.set_local_transform(rref, p, rot, sc);
+        }
+    };
+}
+
+fn db_find_color_col(db: &NexusDb, ti: usize) -> Option<u16> {
+    if(db.tables[ti].schema.find_col("color")) {
+        ci => return(Some(ci), @db_find_color_col)
+    };
+    db.tables[ti].schema.find_col("base_color")
+}
+
+fn db_set_slot_color(db: &mut NexusDb, slot_id: u64, c: Color) {
+    let rref = RefId::new(slot_id);
+    let mut wrote = false;
+    let pl_tid = table_id_from_name(&String::from("PointLight"));
+    if(db.table_index(pl_tid)) {
+        ti => if(db.tables[ti].row_of(rref).is_some()) {
+            if(db_find_color_col(db, ti)) {
+                ci => {
+                    let _ = db.set_cell_local(pl_tid, rref, ci, FieldVal::Color(c));
+                    wrote = true;
+                }
+            };
+        };
+    };
+    let mat_tid = table_id_from_name(&String::from("Material"));
+    if(db.table_index(mat_tid)) {
+        ti => if(db.tables[ti].row_of(rref).is_some()) {
+            if(db_find_color_col(db, ti)) {
+                ci => {
+                    let _ = db.set_cell_local(mat_tid, rref, ci, FieldVal::Color(c));
+                    wrote = true;
+                }
+            };
+        };
+    };
+    if(not(wrote) and { db_slot_exists(db, slot_id) }) {
+        if(db.table_index(mat_tid)) {
+            ti => if(db_find_color_col(db, ti)) {
+                ci => {
+                    let _ = db.insert_row(mat_tid, rref);
+                    let _ = db.set_cell_local(mat_tid, rref, ci, FieldVal::Color(c));
+                    wrote = true;
+                }
+            };
+        };
+        if(not(wrote)) {
+            if(db.table_index(pl_tid)) {
+                ti => if(db_find_color_col(db, ti)) {
+                    ci => {
+                        let _ = db.insert_row(pl_tid, rref);
+                        let _ = db.set_cell_local(pl_tid, rref, ci, FieldVal::Color(c));
+                    }
+                };
+            };
+        };
+    };
+}
+
+fn db_set_slot_active(db: &mut NexusDb, slot_id: u64, active: Bool) {
+    let rref = RefId::new(slot_id);
+    let tid = table_id_from_name(&String::from("EntityMeta"));
+    if(db.table_index(tid)) {
+        ti => if(db.tables[ti].schema.find_col("active")) {
+            ci => {
+                let _ = db.set_cell_local(tid, rref, ci, FieldVal::Bool(active));
+            }
+        };
+    };
+    if(db.tree.ref_to_node.get(rref.raw).is_some()) {
+        db.tree.set_local_active(rref, active);
+    };
+}
+
+pub struct NexusHost<'a> {
+    pub module: &'a GbcModule,
+    pub str_pool: &'a mut Vec<String>,
+    pub slot_id: u64,
+    pub ctx: ScriptContext,
+    pub commands: &'a mut Vec<ScriptCommand>,
+    pub signals: &'a mut Vec<PendingSignal>,
+    pub console: &'a mut ScriptConsole,
+    pub db: &'a mut NexusDb
+}
+
+impl<'a> NexusHost<'a> {
+    fn intern_str(self: &mut Self, s: String) -> u64 { intern_str_pool(self.str_pool, s) }
+
+    fn resolve_str(self: &Self, hdl: u64) -> String { resolve_str_pool(self.str_pool, hdl) }
+
+    fn push_script_cmd(self: &mut Self, cmd: ScriptCommand) -> Result<u64, GbcHostError> {
+        if(self.commands.len() >= MAX_COMMANDS_PER_TICK) {
+            return(
+                Err(GbcHostError::Trap(
+                    NEXUS_TRAP_COMMAND_LIMIT,
+                    String::from("command limit exceeded")
+                )),
+                @push_script_cmd
+            )
+        };
+        Vec::push(self.commands, cmd);
+        Ok(0u64)
+    }
+}
+
+impl<'a> GbcHost for NexusHost<'a> {
+    fn call_ext(
+        self: &mut Self,
+        mem: &mut GbcMem,
+        logs: &mut Vec<String>,
+        ename: &str,
+        args: &Vec<u64>
+    ) -> Result<u64, GbcHostError> {
+        // ---- In-World Script String & Ergonomic NexusDb Helpers ----
+        if(ename == "sc_static_str" and { args.len() >= 1usize }) {
+            return(Ok(int_or(int_shl(STR_HANDLE_TAG, 32u64), args[0])), @call_ext)
+        };
+        if(ename == "sc_str_concat" and { args.len() >= 2usize }) {
+            let a = self.resolve_str(args[0]);
+            let b = self.resolve_str(args[1]);
+            let mut out = String::with_capacity(a.len() + b.len());
+            out.push_str(a.as_str());
+            out.push_str(b.as_str());
+            return(Ok(self.intern_str(out)), @call_ext)
+        };
+        if(ename == "sc_i64_to_str" and { args.len() >= 1usize }) {
+            return(Ok(self.intern_str(i64_of_u64(args[0]).to_string())), @call_ext)
+        };
+        if(ename == "sc_f32_to_str" and { args.len() >= 1usize }) {
+            return(Ok(self.intern_str(f32_to_clean_str(f32_from_u64(args[0])))), @call_ext)
+        };
+        if(ename == "sc_bool_to_str" and { args.len() >= 1usize }) {
+            let s = if(int_and(args[0], 1u64) != 0u64) { "true" } else { "false" };
+            return(Ok(self.intern_str(String::from(s))), @call_ext)
+        };
+        if(ename == "sc_str_eq" and { args.len() >= 2usize }) {
+            let a = self.resolve_str(args[0]);
+            let b = self.resolve_str(args[1]);
+            return(Ok(if(a.as_str() == b.as_str()) { 1u64 } else { 0u64 }), @call_ext)
+        };
+
+        // Ergonomic in-world NexusDb API (using script string handles directly)
+        if(ename == "db_row_count" and { args.len() >= 1usize }) {
+            let tname = self.resolve_str(args[0]);
+            let tid = table_id_from_name(&tname);
+            let n = match(self.db.table_index(tid)) {
+                Some(ti) => self.db.tables[ti].len() as u64,
+                None => 0u64
+            };
+            return(Ok(n), @call_ext)
+        };
+        if(ename == "db_spawn_row" and { args.len() >= 1usize }) {
+            let tname = self.resolve_str(args[0]);
+            let tid = table_id_from_name(&tname);
+            let rref = self.db.alloc_ref();
+            if(self.db.insert_row(tid, rref).is_some()) { return(Ok(rref.raw), @call_ext) };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "db_get_f32" and { args.len() >= 3usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let cname = self.resolve_str(args[2]);
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(cname.as_str())) {
+                    ci => match(self.db.tables[ti].get_cell(rref, ci)) {
+                        Some(FieldVal::F32(v)) => return(Ok(u64_from_f32(v)), @call_ext),
+                        _ => {}
+                    };
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "db_set_f32" and { args.len() >= 4usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let cname = self.resolve_str(args[2]);
+            let val = f32_from_u64(args[3]);
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(cname.as_str())) {
+                    ci => {
+                        let ok = self.db.set_cell_local(tid, rref, ci, FieldVal::F32(val)).is_some();
+                        return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+                    }
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "db_get_vec3" and { args.len() >= 3usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let cname = self.resolve_str(args[2]);
+            let tid = table_id_from_name(&tname);
+            let mut v = Vec3::ZERO;
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(cname.as_str())) {
+                    ci => match(self.db.tables[ti].get_cell(rref, ci)) {
+                        Some(FieldVal::Vec3(vv)) => v = vv,
+                        _ => {}
+                    };
+                };
+            };
+            let ptr = mem.alloc_buf(12usize, true) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            write_vec3(mem, ptr, v) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            return(Ok(ptr), @call_ext)
+        };
+        if(ename == "db_set_vec3" and { args.len() >= 4usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let cname = self.resolve_str(args[2]);
+            let v = read_vec3(mem, args[3]) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(cname.as_str())) {
+                    ci => {
+                        let ok = self.db.set_cell_local(tid, rref, ci, FieldVal::Vec3(v)).is_some();
+                        return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+                    }
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "db_set_vec3_xyz" and { args.len() >= 6usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let cname = self.resolve_str(args[2]);
+            let v = Vec3::new(f32_from_u64(args[3]), f32_from_u64(args[4]), f32_from_u64(args[5]));
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(cname.as_str())) {
+                    ci => {
+                        let ok = self.db.set_cell_local(tid, rref, ci, FieldVal::Vec3(v)).is_some();
+                        return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+                    }
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "db_get_i64" and { args.len() >= 3usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let cname = self.resolve_str(args[2]);
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(cname.as_str())) {
+                    ci => match(self.db.tables[ti].get_cell(rref, ci)) {
+                        Some(FieldVal::I64(v)) => return(Ok(u64_of_i64(v)), @call_ext),
+                        Some(FieldVal::RefId(r)) => return(Ok(r.raw), @call_ext),
+                        _ => {}
+                    };
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "db_set_i64" and { args.len() >= 4usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let cname = self.resolve_str(args[2]);
+            let val = i64_of_u64(args[3]);
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(cname.as_str())) {
+                    ci => {
+                        let ok = self.db.set_cell_local(tid, rref, ci, FieldVal::I64(val)).is_some();
+                        return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+                    }
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "db_get_bool" and { args.len() >= 3usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let cname = self.resolve_str(args[2]);
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(cname.as_str())) {
+                    ci => match(self.db.tables[ti].get_cell(rref, ci)) {
+                        Some(FieldVal::Bool(b)) =>
+                            return(Ok(if(b) { 1u64 } else { 0u64 }), @call_ext),
+                        _ => {}
+                    };
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "db_set_bool" and { args.len() >= 4usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let cname = self.resolve_str(args[2]);
+            let val = int_and(args[3], 1u64) != 0u64;
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(cname.as_str())) {
+                    ci => {
+                        let ok = self.db.set_cell_local(tid, rref, ci, FieldVal::Bool(val)).is_some();
+                        return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+                    }
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        // Zero-marshaling direct `NexusDb` row <-> `GbcMem` struct field mapping!
+        if(ename == "db_read_struct" and { args.len() >= 4usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let sptr = args[2];
+            let lid = args[3] as usize;
+            if(lid >= self.module.struct_layouts.len()) { return(Ok(0u64), @call_ext) };
+            let layout = &self.module.struct_layouts[lid];
+            let tid = table_id_from_name(&tname);
+            let ti = self.db.table_index(tid) else { return(Ok(0u64), @call_ext) };
+            let mut mapped = 0u64;
+            for(0usize..layout.fields.len()) {
+                fi => {
+                    let fld = &layout.fields[fi];
+                    if(self.db.tables[ti].schema.find_col(String::as_str(&fld.name))) {
+                        ci => match(self.db.tables[ti].get_cell(rref, ci)) {
+                            Some(FieldVal::F32(v)) => {
+                                if(fld.ty == FT_F32) {
+                                    let _ = mem.store_field(
+                                        sptr, fld.offset as usize, u64_from_f32(v), 4usize
+                                    ) else {
+                                        e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                    };
+                                    mapped = mapped + 1u64;
+                                };
+                            },
+                            Some(FieldVal::I64(v)) => {
+                                if(fld.ty == FT_I64) {
+                                    let _ = mem.store_field(
+                                        sptr, fld.offset as usize, u64_of_i64(v), 8usize
+                                    ) else {
+                                        e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                    };
+                                    mapped = mapped + 1u64;
+                                };
+                            },
+                            Some(FieldVal::RefId(r)) => {
+                                if(fld.ty == FT_I64) {
+                                    let _ = mem.store_field(
+                                        sptr, fld.offset as usize, r.raw, 8usize
+                                    ) else {
+                                        e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                    };
+                                    mapped = mapped + 1u64;
+                                };
+                            },
+                            Some(FieldVal::Bool(b)) => {
+                                if(fld.ty == FT_BOOL) {
+                                    let _ = mem.store_field(
+                                        sptr,
+                                        fld.offset as usize,
+                                        if(b) { 1u64 } else { 0u64 },
+                                        1usize
+                                    ) else {
+                                        e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                    };
+                                    mapped = mapped + 1u64;
+                                };
+                            },
+                            Some(FieldVal::Vec3(v)) => {
+                                if(fld.ty == FT_VEC3) {
+                                    let cur_vp = mem.load_field(
+                                        sptr, fld.offset as usize, 8usize
+                                    ) else { _ => 0u64 };
+                                    let vptr = if(cur_vp != 0u64) { cur_vp } else {
+                                        let np = mem.alloc_buf(12usize, true) else {
+                                            e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                        };
+                                        let _ = mem.store_field(
+                                            sptr, fld.offset as usize, np, 8usize
+                                        ) else {
+                                            e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                        };
+                                        np
+                                    };
+                                    let _ = write_vec3(mem, vptr, v) else {
+                                        e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                    };
+                                    mapped = mapped + 1u64;
+                                };
+                            },
+                            Some(FieldVal::String(s)) => {
+                                if(fld.ty == FT_STRING) {
+                                    let sh = intern_str_pool(
+                                        self.str_pool, String::from(String::as_str(&s))
+                                    );
+                                    let _ = mem.store_field(
+                                        sptr, fld.offset as usize, sh, 8usize
+                                    ) else {
+                                        e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                    };
+                                    mapped = mapped + 1u64;
+                                };
+                            },
+                            _ => {}
+                        };
+                    };
+                }
+            };
+            return(Ok(mapped), @call_ext)
+        };
+        if(ename == "db_write_struct" and { args.len() >= 4usize }) {
+            let tname = self.resolve_str(args[0]);
+            let rref = RefId::new(args[1]);
+            let sptr = args[2];
+            let lid = args[3] as usize;
+            if(lid >= self.module.struct_layouts.len()) { return(Ok(0u64), @call_ext) };
+            let layout = &self.module.struct_layouts[lid];
+            let tid = table_id_from_name(&tname);
+            let ti = self.db.table_index(tid) else { return(Ok(0u64), @call_ext) };
+            let mut mapped = 0u64;
+            for(0usize..layout.fields.len()) {
+                fi => {
+                    let fld = &layout.fields[fi];
+                    if(self.db.tables[ti].schema.find_col(String::as_str(&fld.name))) {
+                        ci => {
+                            if(fld.ty == FT_F32) {
+                                let w = mem.load_field(
+                                    sptr, fld.offset as usize, 4usize
+                                ) else {
+                                    e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                };
+                                if(self.db
+                                    .set_cell_local(
+                                        tid, rref, ci, FieldVal::F32(f32_from_u64(w))
+                                    )
+                                    .is_some()) { mapped = mapped + 1u64; };
+                            } else if(fld.ty == FT_I64) {
+                                let w = mem.load_field(
+                                    sptr, fld.offset as usize, 8usize
+                                ) else {
+                                    e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                };
+                                if(self.db
+                                    .set_cell_local(
+                                        tid, rref, ci, FieldVal::I64(i64_of_u64(w))
+                                    )
+                                    .is_some()) { mapped = mapped + 1u64; };
+                            } else if(fld.ty == FT_BOOL) {
+                                let w = mem.load_field(
+                                    sptr, fld.offset as usize, 1usize
+                                ) else {
+                                    e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                };
+                                if(self.db
+                                    .set_cell_local(
+                                        tid, rref, ci, FieldVal::Bool(int_and(w, 1u64) != 0u64)
+                                    )
+                                    .is_some()) { mapped = mapped + 1u64; };
+                            } else if(fld.ty == FT_VEC3) {
+                                let vptr = mem.load_field(
+                                    sptr, fld.offset as usize, 8usize
+                                ) else {
+                                    e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                };
+                                let v = read_vec3(mem, vptr) else {
+                                    e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                };
+                                if(self.db
+                                    .set_cell_local(tid, rref, ci, FieldVal::Vec3(v))
+                                    .is_some()) {
+                                    mapped = mapped + 1u64;
+                                };
+                            } else if(fld.ty == FT_STRING) {
+                                let sh = mem.load_field(
+                                    sptr, fld.offset as usize, 8usize
+                                ) else {
+                                    e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                                };
+                                let s = resolve_str_pool(self.str_pool, sh);
+                                if(self.db
+                                    .set_cell_local(tid, rref, ci, FieldVal::String(s))
+                                    .is_some()) {
+                                    mapped = mapped + 1u64;
+                                };
+                            } else {};
+                        }
+                    };
+                }
+            };
+            return(Ok(mapped), @call_ext)
+        };
+        if(ename == "db_reparent" and { args.len() >= 2usize }) {
+            let child = RefId::new(args[0]);
+            let np = if(args[1] != 0u64) { Some(RefId::new(args[1])) } else { None };
+            let st = self.db.next_stamp();
+            let ok = self.db.tree.apply_move(MoveOp { stamp: st, child: child, new_parent: np });
+            return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+        };
+
+        // ---- In-World Script Context, Math & World Commands ----
+        if(ename == "sc_time") { return(Ok(u64_from_f32(self.ctx.time)), @call_ext) };
+        if(ename == "sc_dt") { return(Ok(u64_from_f32(self.ctx.dt)), @call_ext) };
+        if(ename == "sc_pos_x") { return(Ok(u64_from_f32(self.ctx.position.x)), @call_ext) };
+        if(ename == "sc_pos_y") { return(Ok(u64_from_f32(self.ctx.position.y)), @call_ext) };
+        if(ename == "sc_pos_z") { return(Ok(u64_from_f32(self.ctx.position.z)), @call_ext) };
+        if(ename == "sc_player_dist") {
+            return(Ok(u64_from_f32(self.ctx.player_dist)), @call_ext)
+        };
+        if(ename == "sc_self_slot") { return(Ok(self.slot_id), @call_ext) };
+        if(ename == "sc_interacted") {
+            return(Ok(if(self.ctx.interacted) { 1u64 } else { 0u64 }), @call_ext)
+        };
+        if(ename == "sc_user_id") { return(Ok(self.ctx.user_id), @call_ext) };
+        if(ename == "sc_slot_exists" and { args.len() >= 1usize }) {
+            let sid = i64_of_u64(args[0]);
+            let ok = sid >= 0i64 and { db_slot_exists(self.db, sid as u64) };
+            return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+        };
+        if(ename == "sc_clamp" and { args.len() >= 3usize }) {
+            let v = clamp_f32(f32_from_u64(args[0]), f32_from_u64(args[1]), f32_from_u64(args[2]));
+            return(Ok(u64_from_f32(v)), @call_ext)
+        };
+        if(ename == "sc_lerp" and { args.len() >= 3usize }) {
+            let a = f32_from_u64(args[0]);
+            let b = f32_from_u64(args[1]);
+            let t = f32_from_u64(args[2]);
+            return(Ok(u64_from_f32(a + (b - a) * t)), @call_ext)
+        };
+        if(ename == "sc_floor" and { args.len() >= 1usize }) {
+            return(Ok(u64_from_f32(floor_f32(f32_from_u64(args[0])))), @call_ext)
+        };
+        if(ename == "sc_ceil" and { args.len() >= 1usize }) {
+            return(Ok(u64_from_f32(ceil_f32(f32_from_u64(args[0])))), @call_ext)
+        };
+        if(ename == "sc_set_position" and { args.len() >= 3usize }) {
+            return(
+                self.push_script_cmd(ScriptCommand::SetPosition(Vec3::new(
+                    f32_from_u64(args[0]), f32_from_u64(args[1]), f32_from_u64(args[2])
+                ))),
+                @call_ext
+            )
+        };
+        if(ename == "sc_set_rotation" and { args.len() >= 3usize }) {
+            return(
+                self.push_script_cmd(ScriptCommand::SetRotation(Vec3::new(
+                    f32_from_u64(args[0]), f32_from_u64(args[1]), f32_from_u64(args[2])
+                ))),
+                @call_ext
+            )
+        };
+        if(ename == "sc_set_scale" and { args.len() >= 3usize }) {
+            return(
+                self.push_script_cmd(ScriptCommand::SetScale(Vec3::new(
+                    f32_from_u64(args[0]), f32_from_u64(args[1]), f32_from_u64(args[2])
+                ))),
+                @call_ext
+            )
+        };
+        if(ename == "sc_move_by" and { args.len() >= 3usize }) {
+            return(
+                self.push_script_cmd(ScriptCommand::MoveBy(Vec3::new(
+                    f32_from_u64(args[0]), f32_from_u64(args[1]), f32_from_u64(args[2])
+                ))),
+                @call_ext
+            )
+        };
+        if(ename == "sc_rotate_by" and { args.len() >= 3usize }) {
+            return(
+                self.push_script_cmd(ScriptCommand::RotateBy(Vec3::new(
+                    f32_from_u64(args[0]), f32_from_u64(args[1]), f32_from_u64(args[2])
+                ))),
+                @call_ext
+            )
+        };
+        if(ename == "sc_set_color" and { args.len() >= 4usize }) {
+            return(
+                self.push_script_cmd(ScriptCommand::SetColor(
+                    f32_from_u64(args[0]),
+                    f32_from_u64(args[1]),
+                    f32_from_u64(args[2]),
+                    f32_from_u64(args[3])
+                )),
+                @call_ext
+            )
+        };
+        if(ename == "sc_set_emissive" and { args.len() >= 4usize }) {
+            return(
+                self.push_script_cmd(ScriptCommand::SetEmissive(
+                    f32_from_u64(args[0]),
+                    f32_from_u64(args[1]),
+                    f32_from_u64(args[2]),
+                    f32_from_u64(args[3])
+                )),
+                @call_ext
+            )
+        };
+        if(ename == "sc_set_light" and { args.len() >= 5usize }) {
+            return(
+                self.push_script_cmd(ScriptCommand::SetLight(
+                    f32_from_u64(args[0]),
+                    f32_from_u64(args[1]),
+                    f32_from_u64(args[2]),
+                    f32_from_u64(args[3]),
+                    f32_from_u64(args[4])
+                )),
+                @call_ext
+            )
+        };
+        if(ename == "sc_apply_impulse" and { args.len() >= 3usize }) {
+            return(
+                self.push_script_cmd(ScriptCommand::ApplyImpulse(Vec3::new(
+                    f32_from_u64(args[0]), f32_from_u64(args[1]), f32_from_u64(args[2])
+                ))),
+                @call_ext
+            )
+        };
+        if(ename == "sc_spawn_primitive" and { args.len() >= 4usize }) {
+            let k = i64_of_u64(args[0]);
+            let ku = if(k < 0i64) { 0u32 } else { k as u32 };
+            return(
+                self.push_script_cmd(ScriptCommand::SpawnPrimitive(
+                    ku,
+                    Vec3::new(f32_from_u64(args[1]), f32_from_u64(args[2]), f32_from_u64(args[3]))
+                )),
+                @call_ext
+            )
+        };
+        if(ename == "sc_emit_particles" and { args.len() >= 4usize }) {
+            let cnt = i64_of_u64(args[0]);
+            let cu = if(cnt < 0i64) { 0u32 } else if(cnt > 256i64) { 256u32 } else { cnt as u32 };
+            return(
+                self.push_script_cmd(ScriptCommand::EmitParticles(
+                    cu,
+                    f32_from_u64(args[1]),
+                    f32_from_u64(args[2]),
+                    f32_from_u64(args[3])
+                )),
+                @call_ext
+            )
+        };
+        if(ename == "sc_play_tone" and { args.len() >= 3usize }) {
+            return(
+                self.push_script_cmd(ScriptCommand::PlayTone(
+                    f32_from_u64(args[0]), f32_from_u64(args[1]), f32_from_u64(args[2])
+                )),
+                @call_ext
+            )
+        };
+        if(ename == "sc_set_ui_text" and { args.len() >= 1usize }) {
+            let s = self.resolve_str(args[0]);
+            return(self.push_script_cmd(ScriptCommand::SetUiText(s)), @call_ext)
+        };
+        if(ename == "sc_log" and { args.len() >= 1usize }) {
+            let s = self.resolve_str(args[0]);
+            self.console.push(self.slot_id, LOG_INFO, self.ctx.time, String::from(s.as_str()));
+            Vec::push(logs, String::from(s.as_str()));
+            return(self.push_script_cmd(ScriptCommand::Log(s)), @call_ext)
+        };
+        if(ename == "sc_find_slot" and { args.len() >= 1usize }) {
+            let name = self.resolve_str(args[0]);
+            let res = match(db_find_slot_by_name(self.db, name.as_str())) {
+                Some(id) => u64_of_i64(id as i64),
+                None => u64_of_i64(-1i64)
+            };
+            return(Ok(res), @call_ext)
+        };
+        if(ename == "sc_set_slot_color" and { args.len() >= 4usize }) {
+            let sid = i64_of_u64(args[0]);
+            if(sid >= 0i64) {
+                let c = Color::rgb(
+                    f32_from_u64(args[1]), f32_from_u64(args[2]), f32_from_u64(args[3])
+                );
+                db_set_slot_color(self.db, sid as u64, c);
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "sc_set_slot_pos" and { args.len() >= 4usize }) {
+            let sid = i64_of_u64(args[0]);
+            if(sid >= 0i64) {
+                let p = Vec3::new(
+                    f32_from_u64(args[1]), f32_from_u64(args[2]), f32_from_u64(args[3])
+                );
+                db_set_slot_pos(self.db, sid as u64, p);
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "sc_get_slot_pos" and { args.len() >= 1usize }) {
+            let sid = i64_of_u64(args[0]);
+            let v = if(sid < 0i64) { Vec3::ZERO } else { db_get_slot_pos(self.db, sid as u64) };
+            let ptr = mem.alloc_buf(12usize, true) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            write_vec3(mem, ptr, v) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            return(Ok(ptr), @call_ext)
+        };
+        if(ename == "sc_get_slot_pos_x" and { args.len() >= 1usize }) {
+            let sid = i64_of_u64(args[0]);
+            let v = if(sid < 0i64) { 0.0f32 } else { db_get_slot_pos(self.db, sid as u64).x };
+            return(Ok(u64_from_f32(v)), @call_ext)
+        };
+        if(ename == "sc_get_slot_pos_y" and { args.len() >= 1usize }) {
+            let sid = i64_of_u64(args[0]);
+            let v = if(sid < 0i64) { 0.0f32 } else { db_get_slot_pos(self.db, sid as u64).y };
+            return(Ok(u64_from_f32(v)), @call_ext)
+        };
+        if(ename == "sc_get_slot_pos_z" and { args.len() >= 1usize }) {
+            let sid = i64_of_u64(args[0]);
+            let v = if(sid < 0i64) { 0.0f32 } else { db_get_slot_pos(self.db, sid as u64).z };
+            return(Ok(u64_from_f32(v)), @call_ext)
+        };
+        if(ename == "sc_set_slot_active" and { args.len() >= 2usize }) {
+            let sid = i64_of_u64(args[0]);
+            if(sid >= 0i64) {
+                let act = int_and(args[1], 1u64) != 0u64;
+                db_set_slot_active(self.db, sid as u64, act);
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "sc_send_signal" and { args.len() >= 2usize }) {
+            let sid = i64_of_u64(args[0]);
+            if(sid >= 0i64) {
+                if(self.signals.len() >= MAX_PENDING_SIGNALS) {
+                    return(
+                        Err(GbcHostError::Trap(
+                            NEXUS_TRAP_COMMAND_LIMIT,
+                            String::from("signal queue limit")
+                        )),
+                        @call_ext
+                    )
+                };
+                let val = f32_from_u64(args[1]);
+                Vec::push(self.signals, PendingSignal {
+                    to_slot: sid as u64, from_slot: self.slot_id, value: val
+                });
+            };
+            return(Ok(0u64), @call_ext)
+        };
+
+        // ---- Direct ABI-3 Zero-Marshaling NexusDb Host Capabilities ----
+        if(ename == "nexus_db_row_count" and { args.len() >= 2usize }) {
+            let tname = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let tid = table_id_from_name(&tname);
+            return(
+                Ok(match(self.db.table_index(tid)) {
+                    Some(ti) => self.db.tables[ti].len() as u64,
+                    None => 0u64
+                }),
+                @call_ext
+            )
+        };
+        if(ename == "nexus_db_spawn_row" and { args.len() >= 2usize }) {
+            let tname = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let tid = table_id_from_name(&tname);
+            let rref = self.db.alloc_ref();
+            if(self.db.insert_row(tid, rref).is_some()) { return(Ok(rref.raw), @call_ext) };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "nexus_db_get_f32" and { args.len() >= 5usize }) {
+            let tname = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let rref = RefId::new(args[2]);
+            let cname = mem.read_utf8(args[3], args[4] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(String::as_str(&cname))) {
+                    ci => match(self.db.tables[ti].get_cell(rref, ci)) {
+                        Some(FieldVal::F32(v)) => return(Ok(u64_from_f32(v)), @call_ext),
+                        _ => {}
+                    };
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "nexus_db_set_f32" and { args.len() >= 6usize }) {
+            let tname = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let rref = RefId::new(args[2]);
+            let cname = mem.read_utf8(args[3], args[4] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let val = f32_from_u64(args[5]);
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(String::as_str(&cname))) {
+                    ci => {
+                        let ok = self.db.set_cell_local(tid, rref, ci, FieldVal::F32(val)).is_some();
+                        return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+                    }
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "nexus_db_get_vec3" and { args.len() >= 6usize }) {
+            let tname = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let rref = RefId::new(args[2]);
+            let cname = mem.read_utf8(args[3], args[4] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let out_ptr = args[5];
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(String::as_str(&cname))) {
+                    ci => match(self.db.tables[ti].get_cell(rref, ci)) {
+                        Some(FieldVal::Vec3(v)) => {
+                            write_vec3(mem, out_ptr, v) else {
+                                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+                            };
+                            return(Ok(1u64), @call_ext)
+                        },
+                        _ => {}
+                    };
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "nexus_db_set_vec3" and { args.len() >= 6usize }) {
+            let tname = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let rref = RefId::new(args[2]);
+            let cname = mem.read_utf8(args[3], args[4] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let v = read_vec3(mem, args[5]) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(String::as_str(&cname))) {
+                    ci => {
+                        let ok = self.db.set_cell_local(tid, rref, ci, FieldVal::Vec3(v)).is_some();
+                        return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+                    }
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "nexus_db_get_i64" and { args.len() >= 5usize }) {
+            let tname = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let rref = RefId::new(args[2]);
+            let cname = mem.read_utf8(args[3], args[4] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(String::as_str(&cname))) {
+                    ci => match(self.db.tables[ti].get_cell(rref, ci)) {
+                        Some(FieldVal::I64(v)) => return(Ok(u64_of_i64(v)), @call_ext),
+                        Some(FieldVal::RefId(r)) => return(Ok(r.raw), @call_ext),
+                        _ => {}
+                    };
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "nexus_db_set_i64" and { args.len() >= 6usize }) {
+            let tname = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let rref = RefId::new(args[2]);
+            let cname = mem.read_utf8(args[3], args[4] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let val = i64_of_u64(args[5]);
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(String::as_str(&cname))) {
+                    ci => {
+                        let ok = self.db.set_cell_local(tid, rref, ci, FieldVal::I64(val)).is_some();
+                        return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+                    }
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "nexus_db_get_bool" and { args.len() >= 5usize }) {
+            let tname = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let rref = RefId::new(args[2]);
+            let cname = mem.read_utf8(args[3], args[4] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(String::as_str(&cname))) {
+                    ci => match(self.db.tables[ti].get_cell(rref, ci)) {
+                        Some(FieldVal::Bool(b)) =>
+                            return(Ok(if(b) { 1u64 } else { 0u64 }), @call_ext),
+                        _ => {}
+                    };
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "nexus_db_set_bool" and { args.len() >= 6usize }) {
+            let tname = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let rref = RefId::new(args[2]);
+            let cname = mem.read_utf8(args[3], args[4] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let val = int_and(args[5], 1u64) != 0u64;
+            let tid = table_id_from_name(&tname);
+            if(self.db.table_index(tid)) {
+                ti => if(self.db.tables[ti].schema.find_col(String::as_str(&cname))) {
+                    ci => {
+                        let ok = self.db.set_cell_local(tid, rref, ci, FieldVal::Bool(val)).is_some();
+                        return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+                    }
+                };
+            };
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "nexus_db_reparent" and { args.len() >= 2usize }) {
+            let child = RefId::new(args[0]);
+            let np = if(args[1] != 0u64) { Some(RefId::new(args[1])) } else { None };
+            let st = self.db.next_stamp();
+            let ok = self.db.tree.apply_move(MoveOp { stamp: st, child: child, new_parent: np });
+            return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+        };
+        if(ename == "nexus_db_set_drive" and { args.len() >= 10usize }) {
+            let dt_s = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let dr = RefId::new(args[2]);
+            let dc_s = mem.read_utf8(args[3], args[4] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let st_s = mem.read_utf8(args[5], args[6] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let sr = RefId::new(args[7]);
+            let sc_s = mem.read_utf8(args[8], args[9] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            let dt = table_id_from_name(&dt_s);
+            let st = table_id_from_name(&st_s);
+            let dti = self.db.table_index(dt) else { return(Ok(0u64), @call_ext) };
+            let sti = self.db.table_index(st) else { return(Ok(0u64), @call_ext) };
+            let dci = self.db.tables[dti].schema.find_col(String::as_str(&dc_s)) else {
+                return(Ok(0u64), @call_ext)
+            };
+            let sci = self.db.tables[sti].schema.find_col(String::as_str(&sc_s)) else {
+                return(Ok(0u64), @call_ext)
+            };
+            let ok = self.db.tables[dti].set_field_drive(
+                dr,
+                dci,
+                Some(FieldDrive::new(st, sr, sci))
+            );
+            return(Ok(if(ok) { 1u64 } else { 0u64 }), @call_ext)
+        };
+        if(ename == "nexus_log_i64" and { args.len() >= 1usize }) {
+            Vec::push(logs, i64_of_u64(args[0]).to_string());
+            return(Ok(0u64), @call_ext)
+        };
+        if(ename == "nexus_log_str" and { args.len() >= 2usize }) {
+            let s = mem.read_utf8(args[0], args[1] as usize) else {
+                e => return(Err(GbcHostError::Runtime(e)), @call_ext)
+            };
+            Vec::push(logs, s);
+            return(Ok(0u64), @call_ext)
+        };
+
+        Err(GbcHostError::UnknownExtern(String::from(ename)))
+    }
+}

@@ -1,0 +1,19 @@
+// `vm` — Standalone, Zero-`unsafe`, Zero-Dependency ABI-3 Glorious Bytecode (`GBC1`)
+// Register Virtual Machine.
+
+pub mod math;
+pub mod module;
+pub mod mem;
+pub mod vm;
+
+pub use module::{GBC_MAGIC_0, GBC_MAGIC_1, GBC_MAGIC_2, GBC_MAGIC_3, GBC_NONE_U32, TY_VOID, TY_I1,
+    TY_I8, TY_I16, TY_I32, TY_I64, TY_F16, TY_F32, TY_F64, TY_PTR, OP_ADD_IMM_I64, OP_SUB_IMM_I64,
+    OP_MUL_IMM_I64, OP_ADD_I64, OP_SUB_I64, OP_ADD_F32, OP_SUB_F32, OP_MUL_F32, OP_LOAD_FIELD,
+    OP_STORE_FIELD, OP_SLOT_ADD_IMM_I64, OP_LOAD_INDEXED, OP_STORE_INDEXED, OP_SREM_IMM_I64,
+    OP_ADD_IMM_F32, TERM_CMP_BR_LT_I64, TERM_CMP_BR_LE_I64, TERM_CMP_BR_EQ_I64, TERM_CMP_BR_NE_I64,
+    TERM_CMP_BR_ULT_I64, ty_byte_width, GbcInst, GbcTerm, GbcBlock, GbcFn, GbcFieldLayout,
+    GbcStructLayout, GbcOptStats, GbcModule};
+pub use mem::{GBC_MAX_HEAP_BYTES, GbcMem, u64_of_i64, i64_of_u64, mask_for_ty, sign_extend_u64,
+    f32_from_u64, u64_from_f32};
+pub use vm::{GBC_DEFAULT_FUEL, GBC_MAX_CALL_DEPTH, GbcLimits, GbcStatus, GbcHostError, GbcHost,
+    NoopHost, GbcRunResult, GbcVm};

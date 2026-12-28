@@ -1,0 +1,79 @@
+// Pure-Glorious scalar math & trigonometry for `vm` (zero external dependencies).
+// Uses f64 range reduction + minimax/Taylor polynomials for full f32 accuracy
+// across Native, WebAssembly, and --sandbox targets without libm.
+
+const HALF_PI_64: f64 = 1.57079632679489661923;
+
+#[inline(always)]
+pub fn abs_f32(x: f32) -> f32 { f32::abs(x) }
+
+#[inline(always)]
+pub fn sqrt_f32(x: f32) -> f32 { f32::sqrt(x) }
+
+#[inline(always)]
+pub fn min_f32(a: f32, b: f32) -> f32 { if(a < b) { a } else { b } }
+
+#[inline(always)]
+pub fn max_f32(a: f32, b: f32) -> f32 { if(a > b) { a } else { b } }
+
+#[inline(always)]
+pub fn floor_f32(x: f32) -> f32 {
+    let i = x as i64;
+    let fi = i as f32;
+    if(x < fi) { fi - 1.0f32 } else { fi }
+}
+
+#[inline(always)]
+pub fn ceil_f32(x: f32) -> f32 {
+    let i = x as i64;
+    let fi = i as f32;
+    if(x > fi) { fi + 1.0f32 } else { fi }
+}
+
+fn sin_poly_64(x: f64) -> f64 {
+    let x2 = x * x;
+    let mut p = 1.0 / 39916800.0;
+    p = -1.0 / 362880.0 + x2 * p;
+    p = 1.0 / 5040.0 + x2 * p;
+    p = -1.0 / 120.0 + x2 * p;
+    p = 1.0 / 6.0 + x2 * p;
+    x - x * x2 * p
+}
+
+fn cos_poly_64(x: f64) -> f64 {
+    let x2 = x * x;
+    let mut p = -1.0 / 3628800.0;
+    p = 1.0 / 40320.0 + x2 * p;
+    p = -1.0 / 720.0 + x2 * p;
+    p = 1.0 / 24.0 + x2 * p;
+    p = -0.5 + x2 * p;
+    1.0 + x2 * p
+}
+
+pub fn sin_cos(rad: f32) -> (f32, f32) {
+    let x = rad as f64;
+    let q_f = f64::floor(x / HALF_PI_64 + 0.5);
+    let r = x - q_f * HALF_PI_64;
+    let s = sin_poly_64(r);
+    let c = cos_poly_64(r);
+    let q_mod = (q_f - 4.0 * f64::floor(q_f * 0.25)) as i64;
+    if(q_mod == 0) { (s as f32, c as f32) }
+    else if(q_mod == 1) { (c as f32, (0.0 - s) as f32) }
+    else if(q_mod == 2) { ((0.0 - s) as f32, (0.0 - c) as f32) }
+    else { ((0.0 - c) as f32, s as f32) }
+}
+
+pub fn sin(rad: f32) -> f32 {
+    let (s, _) = sin_cos(rad);
+    s
+}
+
+pub fn cos(rad: f32) -> f32 {
+    let (_, c) = sin_cos(rad);
+    c
+}
+
+pub fn tan(rad: f32) -> f32 {
+    let (s, c) = sin_cos(rad);
+    s / c
+}

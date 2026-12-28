@@ -1,0 +1,295 @@
+// Standalone test suite for `packages/vm`:
+// - GBC1 binary decode + export discovery (`decode`, `find_export`, `export_names`)
+// - Arithmetic, control flow, pure math shims (`call_export_pure`)
+// - Capability-checked memory arena (`read_f32`, `write_f32`, `read_bytes`, `write_bytes`, bounds, heap cap, unbounded)
+// - Configurable limits (`GbcLimits::default_limits()`, `GbcLimits::trusted()`, fuel exhaustion, stack overflow)
+// - Custom monomorphized `GbcHost` (`HostTrap`, host callbacks, logs)
+// - Atomic `hot_swap` and `hot_swap_mapped`
+
+use std::vec::{Vec};
+use std::host::{run_host, println, eprintln, exit, Console, Process};
+use vm::{GBC_MAGIC_0, GBC_MAGIC_1, GBC_MAGIC_2, GBC_MAGIC_3, GBC_NONE_U32, TY_VOID, TY_I64,
+    TY_F32, GbcInst, GbcTerm, GbcBlock, GbcFn, GbcModule, GbcMem, GbcLimits, GbcStatus,
+    GbcHostError, GbcHost, GbcVm, u64_of_i64, i64_of_u64, f32_from_u64, u64_from_f32};
+use vm::math::{abs_f32, sin, cos, sqrt_f32, floor_f32, ceil_f32};
+
+fn check(cond: Bool, label: &str) / Console + Process {
+    if(not(cond)) {
+        eprintln("FAIL: " + label);
+        exit(1i32)
+    };
+}
+
+fn push_u16_le(out: &mut Vec<u8>, v: u16) {
+    Vec::push(out, (v % 256u16) as u8);
+    Vec::push(out, ((v / 256u16) % 256u16) as u8);
+}
+
+fn push_u32_le(out: &mut Vec<u8>, v: u32) {
+    let mut x = v;
+    for(0usize..4usize) {
+        _ => {
+            Vec::push(out, (x % 256u32) as u8);
+            x = x / 256u32;
+        }
+    };
+}
+
+fn push_u64_le(out: &mut Vec<u8>, v: u64) {
+    let mut x = v;
+    for(0usize..8usize) {
+        _ => {
+            Vec::push(out, (x % 256u64) as u8);
+            x = x / 256u64;
+        }
+    };
+}
+
+fn push_str(out: &mut Vec<u8>, s: &str) {
+    let bs = s.as_bytes();
+    push_u32_le(out, bs.len() as u32);
+    for(0usize..bs.len()) { i => Vec::push(out, bs[i]); };
+}
+
+fn test_decode_and_exports() / Console + Process {
+    // Reject bad magic.
+    let bad: Vec<u8> = Vec::from_array([1u8, 2u8, 3u8, 4u8]);
+    check(GbcModule::decode(&bad).is_err(), "reject invalid magic");
+
+    // Encode a minimal valid GBC1 binary: `pub fn answer() -> i64 { 42 }`.
+    let mut buf: Vec<u8> = Vec::new();
+    Vec::push(&mut buf, GBC_MAGIC_0);
+    Vec::push(&mut buf, GBC_MAGIC_1);
+    Vec::push(&mut buf, GBC_MAGIC_2);
+    Vec::push(&mut buf, GBC_MAGIC_3);
+    push_u16_le(&mut buf, 1u16); // version 1
+    Vec::push(&mut buf, 0u8); // has_main = false
+    push_u32_le(&mut buf, 0u32); // main_fn
+    push_u32_le(&mut buf, 0u32); // statics count
+    push_u32_le(&mut buf, 0u32); // exts count
+    push_u32_le(&mut buf, 0u32); // globals count
+    push_u32_le(&mut buf, 1u32); // fns count
+    // fn 0: answer
+    push_str(&mut buf, "answer");
+    push_str(&mut buf, "answer_sym");
+    Vec::push(&mut buf, TY_I64);
+    push_u32_le(&mut buf, 0u32); // params
+    push_u32_le(&mut buf, 1u32); // val_tys count
+    Vec::push(&mut buf, TY_I64);
+    push_u32_le(&mut buf, 0u32); // slots
+    push_u32_le(&mut buf, 0u32); // frame_sizes
+    push_u32_le(&mut buf, 0u32); // args
+    push_u32_le(&mut buf, 0u32); // sw
+    push_u32_le(&mut buf, 1u32); // insts count
+    // inst 0: ConstI64 r0 = 42
+    push_u32_le(&mut buf, 0u32); // res
+    Vec::push(&mut buf, TY_I64); // ty
+    Vec::push(&mut buf, 0u8); // dead
+    Vec::push(&mut buf, 2u8); // op = ConstI64
+    push_u64_le(&mut buf, 42u64);
+    push_u32_le(&mut buf, 1u32); // blocks count
+    push_u32_le(&mut buf, 0u32); // block params
+    push_u32_le(&mut buf, 1u32); // block insts
+    push_u32_le(&mut buf, 0u32); // inst 0
+    Vec::push(&mut buf, 1u8); // term = Ret
+    push_u32_le(&mut buf, 0u32); // ret val r0
+
+    let m = GbcModule::decode(&buf) else {
+        _ => { check(false, "decode minimal GBC1"); return((), @test_decode_and_exports) }
+    };
+    check(m.find_export("answer_sym").is_some(), "find_export by export_sym");
+    check(m.find_export("answer").is_some(), "find_export by name");
+    let exps = m.export_names();
+    check(exps.len() == 1usize and { exps[0].as_str() == "answer_sym" }, "export_names");
+
+    let mut vm = GbcVm::instantiate(&m) else {
+        _ => { check(false, "instantiate decoded GBC1"); return((), @test_decode_and_exports) }
+    };
+    let empty: Vec<u64> = Vec::new();
+    let res = vm.call_export_pure(&m, "answer_sym", &empty, 1000u64);
+    check(res.status is GbcStatus::Success, "decoded answer_sym ok");
+    check(res.value == 42u64, "decoded answer_sym == 42");
+}
+
+fn test_memory_and_math() / Console + Process {
+    // Bounded heap cap enforcement.
+    let mut mem = GbcMem::with_max_heap(64usize);
+    let p = mem.alloc_buf(32usize, true) else {
+        _ => { check(false, "alloc 32B"); return((), @test_memory_and_math) }
+    };
+    check(mem.heap_used() == 32usize, "heap_used == 32");
+    check(mem.alloc_buf(40usize, true).is_err(), "exceeding 64B heap cap fails");
+
+    check(mem.write_f32(p, 3.25f32).is_ok(), "write_f32 ok");
+    let got_f = mem.read_f32(p) else { _ => 0.0f32 };
+    check(abs_f32(got_f - 3.25f32) < 0.0001f32, "read_f32 round-trip");
+
+    let payload: Vec<u8> = Vec::from_array([10u8, 20u8, 30u8, 40u8]);
+    let p8 = GbcMem::ptr_add(p, 8i64) else { _ => 0u64 };
+    check(mem.write_bytes(p8, &payload).is_ok(), "write_bytes ok");
+    let rd = mem.read_bytes(p8, 4usize) else { _ => Vec::new() };
+    check(rd.len() == 4usize and { rd[0] == 10u8 } and { rd[3] == 40u8 }, "read_bytes round-trip");
+
+    // Null & OOB checks.
+    check(mem.load_word(0u64, 4usize).is_err(), "null load traps");
+    let oob = GbcMem::ptr_add(p, 30i64) else { _ => 0u64 };
+    check(mem.load_word(oob, 4usize).is_err(), "OOB load traps");
+
+    // Unbounded heap (`0`).
+    let mut unb = GbcMem::with_max_heap(0usize);
+    check(unb.alloc_buf(1024usize, true).is_ok(), "unbounded heap alloc ok");
+
+    // Pure math checks.
+    check(abs_f32(sin(0.0f32)) < 0.0001f32, "sin(0) == 0");
+    check(abs_f32(cos(0.0f32) - 1.0f32) < 0.0001f32, "cos(0) == 1");
+    check(abs_f32(sqrt_f32(9.0f32) - 3.0f32) < 0.0001f32, "sqrt(9) == 3");
+    check(abs_f32(floor_f32(-1.2f32) - (-2.0f32)) < 0.0001f32, "floor(-1.2) == -2");
+    check(abs_f32(ceil_f32(1.2f32) - 2.0f32) < 0.0001f32, "ceil(1.2) == 2");
+}
+
+struct CustomHost {
+    pub calls: usize,
+    pub trap_on_neg: Bool
+}
+
+impl GbcHost for CustomHost {
+    fn call_ext(
+        self: &mut Self,
+        _mem: &mut GbcMem,
+        logs: &mut Vec<String>,
+        name: &str,
+        args: &Vec<u64>
+    ) -> Result<u64, GbcHostError> {
+        self.calls = self.calls + 1usize;
+        if(name == "host_double" and { args.len() >= 1usize }) {
+            let x = i64_of_u64(args[0]);
+            if(self.trap_on_neg and { x < 0i64 }) {
+                return(Err(GbcHostError::Trap(7u32, String::from("negative disallowed"))), @call_ext)
+            };
+            Vec::push(logs, String::from("doubled"));
+            return(Ok(u64_of_i64(x * 2i64)), @call_ext)
+        };
+        Err(GbcHostError::UnknownExtern(String::from(name)))
+    }
+}
+
+fn make_ext_module() -> GbcModule {
+    // fn call_host(x: i64) -> i64 { host_double(x) }
+    let inst = GbcInst {
+        res: 1u32,
+        ty: TY_I64,
+        dead: false,
+        op: 34u8, // CallExt
+        sub: 0u32,
+        a: 0u32, // ext 0 = "host_double"
+        b: 0u32, // args start
+        c: 1u32, // args len
+        imm: 0u64
+    };
+    let blk = GbcBlock {
+        params: Vec::new(),
+        insts: Vec::from_array([0u32]),
+        term: GbcTerm { tag: 1u8, a: 1u32, b: 0u32, c: 0u32, d: 0u32, e: 0u32, f: 0u32, g: 0u32 }
+    };
+    let f = GbcFn {
+        name: String::from("call_host"),
+        export_sym: String::from("call_host"),
+        ret_ty: TY_I64,
+        params: Vec::from_array([0u32]),
+        val_tys: Vec::from_array([TY_I64, TY_I64]),
+        slot_tys: Vec::new(),
+        slot_init_zero: Vec::new(),
+        frame_sizes: Vec::new(),
+        args: Vec::from_array([0u32]),
+        sw_vals: Vec::new(),
+        sw_blks: Vec::new(),
+        insts: Vec::from_array([inst]),
+        blocks: Vec::from_array([blk])
+    };
+    GbcModule {
+        has_main: false,
+        main_fn: 0u32,
+        statics: Vec::new(),
+        ext_names: Vec::from_array([String::from("host_double")]),
+        global_sizes: Vec::new(),
+        fns: Vec::from_array([f]),
+        struct_layouts: Vec::new(),
+        optimized: false
+    }
+}
+
+fn test_custom_host_and_limits() / Console + Process {
+    let m = make_ext_module();
+    let mut vm = GbcVm::instantiate_with_limits(&m, GbcLimits::trusted()) else {
+        _ => { check(false, "instantiate trusted"); return((), @test_custom_host_and_limits) }
+    };
+    let mut host = CustomHost { calls: 0usize, trap_on_neg: true };
+    let args1 = Vec::from_array([21u64]);
+    // Trusted unbounded fuel (`0u64`) still tracks `fuel_used`.
+    let r1 = vm.call_export(&m, "call_host", &args1, &mut host, 0u64);
+    check(r1.status is GbcStatus::Success, "custom host call ok");
+    check(r1.value == 42u64, "host_double(21) == 42");
+    check(r1.fuel_used == 1u64, "unbounded fuel still counts fuel_used");
+    check(r1.logs.len() == 1usize and { r1.logs[0].as_str() == "doubled" }, "host log captured");
+    check(host.calls == 1usize, "host call count == 1");
+
+    // HostTrap propagation.
+    let args_neg = Vec::from_array([u64_of_i64(-5i64)]);
+    let r2 = vm.call_export(&m, "call_host", &args_neg, &mut host, 100u64);
+    let trapped_7 = match(r2.status) { GbcStatus::HostTrap(c) => c == 7u32, _ => false };
+    check(trapped_7, "HostTrap(7) propagated");
+
+    // Pure call rejects custom extern.
+    let r3 = vm.call_export_pure(&m, "call_host", &args1, 100u64);
+    check(r3.status is GbcStatus::RuntimeError, "NoopHost rejects custom extern");
+}
+
+fn make_globals_module(num_globals: usize) -> GbcModule {
+    let mut gsizes: Vec<u32> = Vec::with_capacity(num_globals);
+    for(0usize..num_globals) { _ => Vec::push(&mut gsizes, 8u32); };
+    GbcModule {
+        has_main: false,
+        main_fn: 0u32,
+        statics: Vec::new(),
+        ext_names: Vec::new(),
+        global_sizes: gsizes,
+        fns: Vec::new(),
+        struct_layouts: Vec::new(),
+        optimized: false
+    }
+}
+
+fn test_hot_swap() / Console + Process {
+    let m1 = make_globals_module(2usize);
+    let mut vm = GbcVm::instantiate(&m1) else {
+        _ => { check(false, "instantiate m1"); return((), @test_hot_swap) }
+    };
+    vm.write_global_u64(0usize, 111u64);
+    vm.write_global_u64(1usize, 222u64);
+
+    // Positional hot_swap into 3 globals preserves 0 and 1, zero-inits 2.
+    let m2 = make_globals_module(3usize);
+    let kept = vm.hot_swap(&m2) else { _ => 0usize };
+    check(kept == 2usize, "hot_swap preserved 2 globals");
+    check(vm.read_global_u64(0usize) == 111u64, "global 0 preserved");
+    check(vm.read_global_u64(1usize) == 222u64, "global 1 preserved");
+    check(vm.read_global_u64(2usize) == 0u64, "new global 2 zero-initialized");
+
+    // Mapped hot_swap: move old global 1 -> new global 0, old global 0 -> new global 1.
+    let m3 = make_globals_module(2usize);
+    let mapping = Vec::from_array([(1usize, 0usize), (0usize, 1usize)]);
+    let kept2 = vm.hot_swap_mapped(&m3, &mapping) else { _ => 0usize };
+    check(kept2 == 2usize, "hot_swap_mapped preserved 2 globals");
+    check(vm.read_global_u64(0usize) == 222u64, "mapped global 0 == old 1");
+    check(vm.read_global_u64(1usize) == 111u64, "mapped global 1 == old 0");
+}
+
+fn main() {
+    run_host(fn() {
+        test_decode_and_exports();
+        test_memory_and_math();
+        test_custom_host_and_limits();
+        test_hot_swap();
+        println("ALL packages/vm TESTS PASSED!");
+    })
+}

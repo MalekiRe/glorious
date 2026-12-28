@@ -5,6 +5,7 @@ entry = "lib.glorious"
 description = "Nexus Live In-World Sandboxed Glorious Scripting Engine, Bytecode VM, Script-Graph, and Hot-Reload Runtime"
 
 [dependencies]
+vm = { path = "../../vm" }
 covey_math = { path = "../../covey/math" }
 nexus_db = { path = "../db" }
 

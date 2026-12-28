@@ -4,6 +4,7 @@
 // built-in starter scripts for Native and WASM targets.
 
 pub mod api;
+pub mod nexus_host;
 pub mod gbc_vm;
 pub mod gbc_jit;
 pub mod gbc_compiler;
@@ -14,12 +15,15 @@ pub use gbc_jit::{JIT_ABI_VERSION, JIT_STATUS_OK, JIT_STATUS_FUEL_EXHAUSTED, JIT
     JIT_STATUS_TRAP_DIV_ZERO, JIT_STATUS_TRAP_UNREACHABLE, X64Buf, JitEligibility, JitCode,
     check_jit_eligibility, is_jit_eligible, compile_fn_x86_64, compile_module_export_x86_64};
 
-pub use gbc_vm::{GBC_DEFAULT_FUEL, GBC_MAX_CALL_DEPTH, GBC_MAX_HEAP_BYTES, GbcStatus, GbcModule,
-    GbcMem, GbcVm, GbcRunResult, GbcOptStats, GbcFieldLayout, GbcStructLayout, OP_ADD_IMM_I64,
-    OP_SUB_IMM_I64, OP_MUL_IMM_I64, OP_ADD_I64, OP_SUB_I64, OP_ADD_F32, OP_SUB_F32, OP_MUL_F32,
-    OP_LOAD_FIELD, OP_STORE_FIELD, OP_SLOT_ADD_IMM_I64, OP_LOAD_INDEXED, OP_STORE_INDEXED,
-    OP_SREM_IMM_I64, OP_ADD_IMM_F32, TERM_CMP_BR_LT_I64, TERM_CMP_BR_LE_I64, TERM_CMP_BR_EQ_I64,
-    TERM_CMP_BR_NE_I64, TERM_CMP_BR_ULT_I64};
+pub use vm::{GBC_DEFAULT_FUEL, GBC_MAX_CALL_DEPTH, GBC_MAX_HEAP_BYTES, GbcLimits, GbcStatus,
+    GbcHostError, GbcHost, NoopHost, GbcModule, GbcMem, GbcVm, GbcRunResult, GbcOptStats,
+    GbcFieldLayout, GbcStructLayout, OP_ADD_IMM_I64, OP_SUB_IMM_I64, OP_MUL_IMM_I64, OP_ADD_I64,
+    OP_SUB_I64, OP_ADD_F32, OP_SUB_F32, OP_MUL_F32, OP_LOAD_FIELD, OP_STORE_FIELD,
+    OP_SLOT_ADD_IMM_I64, OP_LOAD_INDEXED, OP_STORE_INDEXED, OP_SREM_IMM_I64, OP_ADD_IMM_F32,
+    TERM_CMP_BR_LT_I64, TERM_CMP_BR_LE_I64, TERM_CMP_BR_EQ_I64, TERM_CMP_BR_NE_I64,
+    TERM_CMP_BR_ULT_I64};
+pub use nexus_host::{NEXUS_TRAP_COMMAND_LIMIT, STR_HANDLE_TAG, NexusHost};
+pub use gbc_vm::{NexusGbcVm};
 pub use graph::{ScriptTile, ScriptWire, ScriptGraph, parse_script_graph, json_esc};
 
 pub use api::{DEFAULT_FUEL_LIMIT, MAX_STACK_DEPTH, MAX_CALL_DEPTH, MAX_LOCALS,
