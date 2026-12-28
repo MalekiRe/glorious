@@ -1,0 +1,452 @@
+// `vm::mem` — Capability-Checked `abi-3` Memory Arena & Value/Bit Helpers.
+
+use std::intrinsics::{int_and, int_or, int_shl, int_shr};
+use std::vec::{Vec};
+pub use super::module::{u64_of_i64, i64_of_u64, mask_for_ty, sign_extend_u64, f32_from_u64,
+    u64_from_f32};
+
+pub const GBC_MAX_HEAP_BYTES: usize = 4194304usize; // 4 MB default sandbox heap cap
+
+struct MemRegion {
+    bytes: Vec<u8>,
+    readonly: Bool,
+    alive: Bool,
+    is_heap: Bool
+}
+
+pub struct GbcMem {
+    regions: Vec<MemRegion>,
+    heap_used: usize,
+    max_heap_bytes: usize
+}
+
+impl GbcMem {
+    pub fn new() -> GbcMem { GbcMem::with_max_heap(GBC_MAX_HEAP_BYTES) }
+
+    /// Create a memory arena with a configurable heap cap (`0` = unbounded).
+    pub fn with_max_heap(max_heap_bytes: usize) -> GbcMem {
+        let mut regions: Vec<MemRegion> = Vec::new();
+        // Region 0 = NULL sentinel (always dead -> traps on deref).
+        Vec::push(&mut regions, MemRegion {
+            bytes: Vec::new(),
+            readonly: true,
+            alive: false,
+            is_heap: false
+        });
+        GbcMem { regions: regions, heap_used: 0usize, max_heap_bytes: max_heap_bytes }
+    }
+
+    pub fn heap_used(self: &Self) -> usize { self.heap_used }
+
+    pub fn max_heap_bytes(self: &Self) -> usize { self.max_heap_bytes }
+
+    pub fn make_ptr(region_id: usize, offset: usize) -> u64 {
+        int_or(int_shl(region_id as u64, 32u64), int_and(offset as u64, 4294967295u64))
+    }
+
+    pub fn ptr_region(ptr: u64) -> usize { int_shr(ptr, 32u64) as usize }
+
+    pub fn ptr_offset(ptr: u64) -> usize { int_and(ptr, 4294967295u64) as usize }
+
+    pub fn region_len(self: &Self, ptr: u64) -> usize {
+        let reg = GbcMem::ptr_region(ptr);
+        if(reg == 0usize or { reg >= self.regions.len() } or { not(self.regions[reg].alive) }) {
+            return(0usize, @region_len)
+        };
+        self.regions[reg].bytes.len()
+    }
+
+    pub fn ptr_add(ptr: u64, delta: i64) -> Result<u64, String> {
+        let reg = GbcMem::ptr_region(ptr);
+        let off = GbcMem::ptr_offset(ptr) as i64;
+        let next = off + delta;
+        if(next < 0i64 or { next > 4294967295i64 }) {
+            return(Err(String::from("sandbox pointer offset underflow/overflow")), @ptr_add)
+        };
+        Ok(GbcMem::make_ptr(reg, next as usize))
+    }
+
+    pub fn alloc_static(self: &mut Self, data: &Vec<u8>) -> u64 {
+        let id = self.regions.len();
+        let mut cp: Vec<u8> = Vec::with_capacity(data.len());
+        for(0usize..data.len()) { i => Vec::push(&mut cp, data[i]); };
+        Vec::push(&mut self.regions, MemRegion {
+            bytes: cp,
+            readonly: true,
+            alive: true,
+            is_heap: false
+        });
+        GbcMem::make_ptr(id, 0usize)
+    }
+
+    pub fn alloc_buf(self: &mut Self, size: usize, is_heap: Bool) -> Result<u64, String> {
+        if(is_heap and { self.max_heap_bytes > 0usize }
+            and { self.heap_used + size > self.max_heap_bytes }) {
+            return(Err(String::from("sandbox heap limit exceeded")), @alloc_buf)
+        };
+        let id = self.regions.len();
+        let mut bs: Vec<u8> = Vec::with_capacity(size);
+        for(0usize..size) { _ => Vec::push(&mut bs, 0u8); };
+        Vec::push(&mut self.regions, MemRegion {
+            bytes: bs,
+            readonly: false,
+            alive: true,
+            is_heap: is_heap
+        });
+        if(is_heap) { self.heap_used = self.heap_used + size; };
+        Ok(GbcMem::make_ptr(id, 0usize))
+    }
+
+    pub fn free_region(self: &mut Self, ptr: u64) {
+        let reg = GbcMem::ptr_region(ptr);
+        if(reg > 0usize and { reg < self.regions.len() } and { self.regions[reg].alive }) {
+            let sz = self.regions[reg].bytes.len();
+            if(self.regions[reg].is_heap and { self.heap_used >= sz }) {
+                self.heap_used = self.heap_used - sz;
+            };
+            self.regions[reg].alive = false;
+            Vec::truncate(&mut self.regions[reg].bytes, 0usize);
+        };
+    }
+
+    pub fn realloc_heap(self: &mut Self, ptr: u64, new_size: usize) -> Result<u64, String> {
+        if(ptr == 0u64) { return(self.alloc_buf(new_size, true), @realloc_heap) };
+        let reg = GbcMem::ptr_region(ptr);
+        if(reg == 0usize or { reg >= self.regions.len() } or { not(self.regions[reg].alive) }
+            or { self.regions[reg].readonly }) {
+            return(Err(String::from("invalid realloc pointer")), @realloc_heap)
+        };
+        let old_len = self.regions[reg].bytes.len();
+        if(new_size > old_len) {
+            let extra = new_size - old_len;
+            if(self.max_heap_bytes > 0usize and { self.heap_used + extra > self.max_heap_bytes }) {
+                return(Err(String::from("sandbox heap limit exceeded in realloc")), @realloc_heap)
+            };
+            let bs = &mut self.regions[reg].bytes;
+            for(0usize..extra) { _ => Vec::push(bs, 0u8); };
+            self.heap_used = self.heap_used + extra;
+        } else {
+            let freed = old_len - new_size;
+            Vec::truncate(&mut self.regions[reg].bytes, new_size);
+            if(self.heap_used >= freed) { self.heap_used = self.heap_used - freed; };
+        };
+        Ok(GbcMem::make_ptr(reg, 0usize))
+    }
+
+    pub fn load_word(self: &Self, ptr: u64, width: usize) -> Result<u64, String> {
+        let reg = GbcMem::ptr_region(ptr);
+        let off = GbcMem::ptr_offset(ptr);
+        self.load_field_raw(reg, off, width)
+    }
+
+    pub fn load_field(
+        self: &Self,
+        base_ptr: u64,
+        byte_off: usize,
+        width: usize
+    ) -> Result<u64, String> {
+        let reg = GbcMem::ptr_region(base_ptr);
+        let off = GbcMem::ptr_offset(base_ptr) + byte_off;
+        self.load_field_raw(reg, off, width)
+    }
+
+    // Zero-Result hot-path field load: returns `(ok, value)` with zero `String` overhead.
+    pub fn try_load_field(self: &Self, base_ptr: u64, byte_off: usize, width: usize) -> (
+        Bool,
+        u64
+    ) {
+        let reg = GbcMem::ptr_region(base_ptr);
+        if(reg == 0usize or { reg >= self.regions.len() } or { not(self.regions[reg].alive) }) {
+            return((false, 0u64), @try_load_field)
+        };
+        let off = GbcMem::ptr_offset(base_ptr) + byte_off;
+        let bs = &self.regions[reg].bytes;
+        if(off + width > bs.len()) { return((false, 0u64), @try_load_field) };
+        if(width == 8usize) {
+            let lo = int_or(
+                int_or(bs[off] as u64, int_shl(bs[off + 1usize] as u64, 8u64)),
+                int_or(
+                    int_shl(bs[off + 2usize] as u64, 16u64),
+                    int_shl(bs[off + 3usize] as u64, 24u64)
+                )
+            );
+            let hi = int_or(
+                int_or(
+                    int_shl(bs[off + 4usize] as u64, 32u64),
+                    int_shl(bs[off + 5usize] as u64, 40u64)
+                ),
+                int_or(
+                    int_shl(bs[off + 6usize] as u64, 48u64),
+                    int_shl(bs[off + 7usize] as u64, 56u64)
+                )
+            );
+            return((true, int_or(lo, hi)), @try_load_field)
+        };
+        if(width == 4usize) {
+            let v = int_or(
+                int_or(bs[off] as u64, int_shl(bs[off + 1usize] as u64, 8u64)),
+                int_or(
+                    int_shl(bs[off + 2usize] as u64, 16u64),
+                    int_shl(bs[off + 3usize] as u64, 24u64)
+                )
+            );
+            return((true, v), @try_load_field)
+        };
+        if(width == 1usize) { return((true, bs[off] as u64), @try_load_field) };
+        if(width == 2usize) {
+            return(
+                (true, int_or(bs[off] as u64, int_shl(bs[off + 1usize] as u64, 8u64))),
+                @try_load_field
+            )
+        };
+        (true, 0u64)
+    }
+
+    // Zero-Result hot-path field store: returns `ok` with zero `String` overhead.
+    pub fn try_store_field(
+        self: &mut Self,
+        base_ptr: u64,
+        byte_off: usize,
+        val: u64,
+        width: usize
+    ) -> Bool {
+        let reg = GbcMem::ptr_region(base_ptr);
+        if(reg == 0usize or { reg >= self.regions.len() } or { not(self.regions[reg].alive) }
+            or { self.regions[reg].readonly }) {
+            return(false, @try_store_field)
+        };
+        let off = GbcMem::ptr_offset(base_ptr) + byte_off;
+        let bs = &mut self.regions[reg].bytes;
+        if(off + width > bs.len()) { return(false, @try_store_field) };
+        if(width == 8usize) {
+            bs[off] = int_and(val, 255u64) as u8;
+            bs[off + 1usize] = int_and(int_shr(val, 8u64), 255u64) as u8;
+            bs[off + 2usize] = int_and(int_shr(val, 16u64), 255u64) as u8;
+            bs[off + 3usize] = int_and(int_shr(val, 24u64), 255u64) as u8;
+            bs[off + 4usize] = int_and(int_shr(val, 32u64), 255u64) as u8;
+            bs[off + 5usize] = int_and(int_shr(val, 40u64), 255u64) as u8;
+            bs[off + 6usize] = int_and(int_shr(val, 48u64), 255u64) as u8;
+            bs[off + 7usize] = int_and(int_shr(val, 56u64), 255u64) as u8;
+            return(true, @try_store_field)
+        };
+        if(width == 4usize) {
+            bs[off] = int_and(val, 255u64) as u8;
+            bs[off + 1usize] = int_and(int_shr(val, 8u64), 255u64) as u8;
+            bs[off + 2usize] = int_and(int_shr(val, 16u64), 255u64) as u8;
+            bs[off + 3usize] = int_and(int_shr(val, 24u64), 255u64) as u8;
+            return(true, @try_store_field)
+        };
+        if(width == 1usize) {
+            bs[off] = int_and(val, 255u64) as u8;
+            return(true, @try_store_field)
+        };
+        if(width == 2usize) {
+            bs[off] = int_and(val, 255u64) as u8;
+            bs[off + 1usize] = int_and(int_shr(val, 8u64), 255u64) as u8;
+            return(true, @try_store_field)
+        };
+        true
+    }
+
+    fn load_field_raw(self: &Self, reg: usize, off: usize, width: usize) -> Result<u64, String> {
+        if(reg == 0usize or { reg >= self.regions.len() } or { not(self.regions[reg].alive) }) {
+            return(Err(String::from("sandbox load from dead/null pointer")), @load_field_raw)
+        };
+        let bs = &self.regions[reg].bytes;
+        if(off + width > bs.len()) {
+            return(Err(String::from("sandbox load out of bounds")), @load_field_raw)
+        };
+        if(width == 8usize) {
+            let lo = int_or(
+                int_or(bs[off] as u64, int_shl(bs[off + 1usize] as u64, 8u64)),
+                int_or(
+                    int_shl(bs[off + 2usize] as u64, 16u64),
+                    int_shl(bs[off + 3usize] as u64, 24u64)
+                )
+            );
+            let hi = int_or(
+                int_or(
+                    int_shl(bs[off + 4usize] as u64, 32u64),
+                    int_shl(bs[off + 5usize] as u64, 40u64)
+                ),
+                int_or(
+                    int_shl(bs[off + 6usize] as u64, 48u64),
+                    int_shl(bs[off + 7usize] as u64, 56u64)
+                )
+            );
+            return(Ok(int_or(lo, hi)), @load_field_raw)
+        };
+        if(width == 4usize) {
+            let v = int_or(
+                int_or(bs[off] as u64, int_shl(bs[off + 1usize] as u64, 8u64)),
+                int_or(
+                    int_shl(bs[off + 2usize] as u64, 16u64),
+                    int_shl(bs[off + 3usize] as u64, 24u64)
+                )
+            );
+            return(Ok(v), @load_field_raw)
+        };
+        if(width == 1usize) { return(Ok(bs[off] as u64), @load_field_raw) };
+        if(width == 2usize) {
+            return(
+                Ok(int_or(bs[off] as u64, int_shl(bs[off + 1usize] as u64, 8u64))),
+                @load_field_raw
+            )
+        };
+        Ok(0u64)
+    }
+
+    pub fn store_word(self: &mut Self, ptr: u64, val: u64, width: usize) -> Result<(), String> {
+        let reg = GbcMem::ptr_region(ptr);
+        let off = GbcMem::ptr_offset(ptr);
+        self.store_field_raw(reg, off, val, width)
+    }
+
+    pub fn store_field(
+        self: &mut Self,
+        base_ptr: u64,
+        byte_off: usize,
+        val: u64,
+        width: usize
+    ) -> Result<(), String> {
+        let reg = GbcMem::ptr_region(base_ptr);
+        let off = GbcMem::ptr_offset(base_ptr) + byte_off;
+        self.store_field_raw(reg, off, val, width)
+    }
+
+    fn store_field_raw(
+        self: &mut Self,
+        reg: usize,
+        off: usize,
+        val: u64,
+        width: usize
+    ) -> Result<(), String> {
+        if(reg == 0usize or { reg >= self.regions.len() } or { not(self.regions[reg].alive) }) {
+            return(Err(String::from("sandbox store to dead/null pointer")), @store_field_raw)
+        };
+        if(self.regions[reg].readonly) {
+            return(Err(String::from("sandbox write to readonly static memory")), @store_field_raw)
+        };
+        let bs = &mut self.regions[reg].bytes;
+        if(off + width > bs.len()) {
+            return(Err(String::from("sandbox store out of bounds")), @store_field_raw)
+        };
+        if(width == 8usize) {
+            bs[off] = int_and(val, 255u64) as u8;
+            bs[off + 1usize] = int_and(int_shr(val, 8u64), 255u64) as u8;
+            bs[off + 2usize] = int_and(int_shr(val, 16u64), 255u64) as u8;
+            bs[off + 3usize] = int_and(int_shr(val, 24u64), 255u64) as u8;
+            bs[off + 4usize] = int_and(int_shr(val, 32u64), 255u64) as u8;
+            bs[off + 5usize] = int_and(int_shr(val, 40u64), 255u64) as u8;
+            bs[off + 6usize] = int_and(int_shr(val, 48u64), 255u64) as u8;
+            bs[off + 7usize] = int_and(int_shr(val, 56u64), 255u64) as u8;
+            return(Ok(()), @store_field_raw)
+        };
+        if(width == 4usize) {
+            bs[off] = int_and(val, 255u64) as u8;
+            bs[off + 1usize] = int_and(int_shr(val, 8u64), 255u64) as u8;
+            bs[off + 2usize] = int_and(int_shr(val, 16u64), 255u64) as u8;
+            bs[off + 3usize] = int_and(int_shr(val, 24u64), 255u64) as u8;
+            return(Ok(()), @store_field_raw)
+        };
+        if(width == 1usize) {
+            bs[off] = int_and(val, 255u64) as u8;
+            return(Ok(()), @store_field_raw)
+        };
+        if(width == 2usize) {
+            bs[off] = int_and(val, 255u64) as u8;
+            bs[off + 1usize] = int_and(int_shr(val, 8u64), 255u64) as u8;
+            return(Ok(()), @store_field_raw)
+        };
+        Ok(())
+    }
+
+    pub fn memcpy(self: &mut Self, dst: u64, src: u64, n: usize) -> Result<(), String> {
+        if(n == 0usize) { return(Ok(()), @memcpy) };
+        let sr = GbcMem::ptr_region(src);
+        let so = GbcMem::ptr_offset(src);
+        let dr = GbcMem::ptr_region(dst);
+        let doff = GbcMem::ptr_offset(dst);
+        if(sr == 0usize or { sr >= self.regions.len() } or { not(self.regions[sr].alive) }
+            or { dr == 0usize } or { dr >= self.regions.len() } or { not(self.regions[dr].alive) }
+            or { self.regions[dr].readonly }) {
+            return(Err(String::from("sandbox memcpy invalid pointer")), @memcpy)
+        };
+        if(so + n > self.regions[sr].bytes.len() or { doff + n > self.regions[dr].bytes.len() }) {
+            return(Err(String::from("sandbox memcpy out of bounds")), @memcpy)
+        };
+        let mut tmp: Vec<u8> = Vec::with_capacity(n);
+        for(0usize..n) { i => Vec::push(&mut tmp, self.regions[sr].bytes[so + i]); };
+        let dbs = &mut self.regions[dr].bytes;
+        for(0usize..n) { i => dbs[doff + i] = tmp[i]; };
+        Ok(())
+    }
+
+    pub fn mem_differ(self: &Self, a: u64, b: u64, n: usize) -> Result<u64, String> {
+        if(n == 0usize) { return(Ok(0u64), @mem_differ) };
+        let ar = GbcMem::ptr_region(a);
+        let ao = GbcMem::ptr_offset(a);
+        let br = GbcMem::ptr_region(b);
+        let bo = GbcMem::ptr_offset(b);
+        if(ar == 0usize or { ar >= self.regions.len() } or { not(self.regions[ar].alive) }
+            or { br == 0usize } or { br >= self.regions.len() }
+            or { not(self.regions[br].alive) }) {
+            return(Err(String::from("sandbox memcmp invalid pointer")), @mem_differ)
+        };
+        if(ao + n > self.regions[ar].bytes.len() or { bo + n > self.regions[br].bytes.len() }) {
+            return(Err(String::from("sandbox memcmp out of bounds")), @mem_differ)
+        };
+        for(0usize..n) {
+            i => if(self.regions[ar].bytes[ao + i] != self.regions[br].bytes[bo + i]) {
+                return(Ok(1u64), @mem_differ)
+            };
+        };
+        Ok(0u64)
+    }
+
+    pub fn read_bytes(self: &Self, ptr: u64, len: usize) -> Result<Vec<u8>, String> {
+        let reg = GbcMem::ptr_region(ptr);
+        let off = GbcMem::ptr_offset(ptr);
+        if(reg == 0usize or { reg >= self.regions.len() } or { not(self.regions[reg].alive) }
+            or { off + len > self.regions[reg].bytes.len() }) {
+            return(Err(String::from("sandbox read_bytes out of bounds")), @read_bytes)
+        };
+        let mut bs: Vec<u8> = Vec::with_capacity(len);
+        for(0usize..len) { i => Vec::push(&mut bs, self.regions[reg].bytes[off + i]); };
+        Ok(bs)
+    }
+
+    pub fn write_bytes(self: &mut Self, ptr: u64, data: &Vec<u8>) -> Result<(), String> {
+        let reg = GbcMem::ptr_region(ptr);
+        let off = GbcMem::ptr_offset(ptr);
+        if(reg == 0usize or { reg >= self.regions.len() } or { not(self.regions[reg].alive) }) {
+            return(Err(String::from("sandbox write_bytes to dead/null pointer")), @write_bytes)
+        };
+        if(self.regions[reg].readonly) {
+            return(Err(String::from("sandbox write_bytes to readonly static memory")), @write_bytes)
+        };
+        let bs = &mut self.regions[reg].bytes;
+        if(off + data.len() > bs.len()) {
+            return(Err(String::from("sandbox write_bytes out of bounds")), @write_bytes)
+        };
+        for(0usize..data.len()) { i => bs[off + i] = data[i]; };
+        Ok(())
+    }
+
+    pub fn read_utf8(self: &Self, ptr: u64, len: usize) -> Result<String, String> {
+        let bs = self.read_bytes(ptr, len) else { e => return(Err(e), @read_utf8) };
+        match(String::from_utf8(bs)) {
+            Ok(s) => Ok(s),
+            Err(_) => Err(String::from("invalid utf-8 in sandbox string"))
+        }
+    }
+
+    pub fn read_f32(self: &Self, ptr: u64) -> Result<f32, String> {
+        let bits = self.load_word(ptr, 4usize) else { e => return(Err(e), @read_f32) };
+        Ok(f32_from_u64(bits))
+    }
+
+    pub fn write_f32(self: &mut Self, ptr: u64, val: f32) -> Result<(), String> {
+        self.store_word(ptr, u64_from_f32(val), 4usize)
+    }
+}

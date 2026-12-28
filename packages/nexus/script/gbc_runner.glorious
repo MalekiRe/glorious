@@ -5,7 +5,7 @@
 use std::vec::{Vec};
 use std::host::{run_host, args, read_file, println, eprintln, exit};
 use nexus_db::{NexusDb, RefId, FieldVal, table_id_from_name, register_builtin_schemas};
-use nexus_script::{GbcStatus, GbcModule, GbcVm, GBC_DEFAULT_FUEL};
+use nexus_script::{GbcStatus, GbcModule, NexusGbcVm, GBC_DEFAULT_FUEL, NEXUS_TRAP_COMMAND_LIMIT};
 
 fn parse_u64(s: &str, fallback: u64) -> u64 {
     let b = s.as_bytes();
@@ -26,7 +26,9 @@ fn status_name(st: GbcStatus) -> &'static str {
         GbcStatus::Success => "OK",
         GbcStatus::FuelExhausted => "FUEL_EXHAUSTED",
         GbcStatus::StackOverflow => "STACK_OVERFLOW",
-        GbcStatus::CommandLimitExceeded => "COMMAND_LIMIT_EXCEEDED",
+        GbcStatus::HostTrap(code) =>
+            if(code == NEXUS_TRAP_COMMAND_LIMIT) { "COMMAND_LIMIT_EXCEEDED" }
+            else { "HOST_TRAP" },
         GbcStatus::RuntimeError => "RUNTIME_ERROR"
     }
 }
@@ -58,7 +60,7 @@ fn main() {
             }
         };
         let _ = module.optimize();
-        let mut vm = GbcVm::instantiate(&module) else {
+        let mut vm = NexusGbcVm::instantiate(&module) else {
             e => {
                 eprintln(("gbc-run: instantiate error: " + String::as_str(&e)).as_str());
                 exit(1)

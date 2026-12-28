@@ -20,8 +20,8 @@ use nexus_creative::{compile_live_material_shader_str, shader_preset_by_name};
 use nexus_db::{RefId, TableId, LamportStamp, ColPolicy, TablePolicy, FieldVal, FT_BOOL, FT_I64,
     FT_F32, FT_VEC3, FT_QUAT, FT_COLOR, FT_STRING, FT_REF_ID, FT_ASSET_HASH, FT_BYTES,
     table_id_from_name};
-use nexus_script::{GbcModule, GbcVm, GbcStatus, GBC_DEFAULT_FUEL, ScriptContext, ScriptConsole,
-    ConsoleLine};
+use nexus_script::{GbcModule, NexusGbcVm, GbcStatus, GBC_DEFAULT_FUEL, NEXUS_TRAP_COMMAND_LIMIT,
+    ScriptContext, ScriptConsole, ConsoleLine};
 use nexus_script::gbc_vm::{TY_VOID, TY_I1, TY_F32, TY_PTR, u64_of_i64, i64_of_u64};
 use nexus_worlds::{template_from_tag, template_name};
 use nexus_social::{role_rank};
@@ -1756,7 +1756,7 @@ fn find_script_slot_idx(app: &NexusApp, req_slot_id: i64) -> Option<usize> {
 fn parse_eval_arg_elem(
     b: &[u8],
     start: usize,
-    vm: &mut GbcVm,
+    vm: &mut NexusGbcVm,
     expected_ty: u8
 ) -> (u64, usize) {
     let i = skip_ws(b, start);
@@ -1926,7 +1926,9 @@ fn handle_eval_script_fn(app: &mut NexusApp, id_raw: &str, args: &str) -> String
         GbcStatus::Success => "OK",
         GbcStatus::FuelExhausted => "FUEL_EXHAUSTED",
         GbcStatus::StackOverflow => "STACK_OVERFLOW",
-        GbcStatus::CommandLimitExceeded => "COMMAND_LIMIT_EXCEEDED",
+        GbcStatus::HostTrap(code) =>
+            if(code == NEXUS_TRAP_COMMAND_LIMIT) { "COMMAND_LIMIT_EXCEEDED" }
+            else { "HOST_TRAP" },
         GbcStatus::RuntimeError => "RUNTIME_ERROR"
     };
     let ok = match(res.status) { GbcStatus::Success => true, _ => false };
@@ -2201,7 +2203,7 @@ fn handle_tool_call(app: &mut NexusApp, id_raw: &str, body: &str) -> String {
         let module = GbcModule::decode(&bytes) else {
             e => return(mcp_text_result(id_raw, String::as_str(&e), true), @handle_tool_call)
         };
-        let mut vm = GbcVm::instantiate(&module) else {
+        let mut vm = NexusGbcVm::instantiate(&module) else {
             e => return(mcp_text_result(id_raw, String::as_str(&e), true), @handle_tool_call)
         };
         let call_args: Vec<u64> = Vec::new();
@@ -2216,7 +2218,9 @@ fn handle_tool_call(app: &mut NexusApp, id_raw: &str, body: &str) -> String {
             GbcStatus::Success => "OK",
             GbcStatus::FuelExhausted => "FUEL_EXHAUSTED",
             GbcStatus::StackOverflow => "STACK_OVERFLOW",
-            GbcStatus::CommandLimitExceeded => "COMMAND_LIMIT_EXCEEDED",
+            GbcStatus::HostTrap(code) =>
+                if(code == NEXUS_TRAP_COMMAND_LIMIT) { "COMMAND_LIMIT_EXCEEDED" }
+                else { "HOST_TRAP" },
             GbcStatus::RuntimeError => "RUNTIME_ERROR"
         };
         let ok = match(res.status) { GbcStatus::Success => true, _ => false };

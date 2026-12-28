@@ -11,9 +11,11 @@ use nexus_db::{NexusDb, FT_BOOL, FT_I64, FT_F32, FT_VEC3, FT_STRING, register_bu
 use super::api::{DEFAULT_FUEL_LIMIT, MAX_LOCALS, LOG_ERROR, ScriptDiagnostic, ScriptVal,
     ScriptContext, ScriptCommand, ScriptStatus, TickResult, ScriptConsole, PendingSignal,
     status_text};
-use super::gbc_vm::{GBC_NONE_U32, TY_VOID, TY_I1, TY_I64, TY_F32, TY_PTR, GbcInst, GbcTerm,
-    GbcBlock, GbcFn, GbcFieldLayout, GbcStructLayout, GbcModule, GbcVm, GbcStatus, GbcRunResult,
-    u64_of_i64, i64_of_u64, f32_from_u64, u64_from_f32};
+use vm::{GBC_NONE_U32, TY_VOID, TY_I1, TY_I64, TY_F32, TY_PTR, GbcInst, GbcTerm, GbcBlock, GbcFn,
+    GbcFieldLayout, GbcStructLayout, GbcModule, GbcStatus, GbcRunResult, u64_of_i64, i64_of_u64,
+    f32_from_u64, u64_from_f32};
+use super::nexus_host::{NEXUS_TRAP_COMMAND_LIMIT};
+use super::gbc_vm::{NexusGbcVm};
 
 // =========================================================================
 // Lexer
@@ -3554,7 +3556,7 @@ pub fn compile_script(source: &str) -> Result<CompiledScript, ScriptDiagnostic> 
 // Unified `GbcVm`-Backed `ScriptEngine` (Source Scripts + `.gbc` Binaries!)
 // =========================================================================
 
-fn read_global_val(vm: &GbcVm, gidx: usize, vk: u8) -> ScriptVal {
+fn read_global_val(vm: &NexusGbcVm, gidx: usize, vk: u8) -> ScriptVal {
     let raw = vm.read_global_u64(gidx);
     if(vk == VK_I64) { ScriptVal::Int(i64_of_u64(raw)) }
     else if(vk == VK_F32) { ScriptVal::Float(f32_from_u64(raw)) }
@@ -3563,7 +3565,7 @@ fn read_global_val(vm: &GbcVm, gidx: usize, vk: u8) -> ScriptVal {
     else { ScriptVal::Unit }
 }
 
-fn write_global_val(vm: &mut GbcVm, gidx: usize, vk: u8, val: &ScriptVal) {
+fn write_global_val(vm: &mut NexusGbcVm, gidx: usize, vk: u8, val: &ScriptVal) {
     let raw = if(vk == VK_I64) { u64_of_i64(ScriptVal::as_i64(val)) }
     else if(vk == VK_F32) { u64_from_f32(ScriptVal::as_f32(val)) }
     else if(vk == VK_BOOL) { if(ScriptVal::as_bool(val)) { 1u64 } else { 0u64 } }
@@ -3574,7 +3576,7 @@ fn write_global_val(vm: &mut GbcVm, gidx: usize, vk: u8, val: &ScriptVal) {
     vm.write_global_u64(gidx, raw);
 }
 
-fn encode_hook_arg(vm: &mut GbcVm, val: &ScriptVal, expected_ty: u8) -> u64 {
+fn encode_hook_arg(vm: &mut NexusGbcVm, val: &ScriptVal, expected_ty: u8) -> u64 {
     if(expected_ty == TY_F32) { u64_from_f32(ScriptVal::as_f32(val)) }
     else if(expected_ty == TY_I1) { if(ScriptVal::as_bool(val)) { 1u64 } else { 0u64 } }
     else if(expected_ty == TY_PTR) {
@@ -3590,7 +3592,9 @@ fn gbc_status_to_script(st: GbcStatus, msg: String) -> ScriptStatus {
         GbcStatus::Success => ScriptStatus::Ok,
         GbcStatus::FuelExhausted => ScriptStatus::FuelExhausted,
         GbcStatus::StackOverflow => ScriptStatus::CallDepthExceeded,
-        GbcStatus::CommandLimitExceeded => ScriptStatus::CommandLimitExceeded,
+        GbcStatus::HostTrap(code) =>
+            if(code == NEXUS_TRAP_COMMAND_LIMIT) { ScriptStatus::CommandLimitExceeded }
+            else { ScriptStatus::RuntimeError(msg) },
         GbcStatus::RuntimeError => ScriptStatus::RuntimeError(msg)
     }
 }
@@ -3617,7 +3621,7 @@ fn clone_cmd(c: &ScriptCommand) -> ScriptCommand {
 pub struct ScriptSlot {
     pub slot_id: u64,
     pub compiled: CompiledScript,
-    pub vm: GbcVm,
+    pub vm: NexusGbcVm,
     pub started: Bool,
     pub last_error: Option<ScriptDiagnostic>,
     pub last_fuel_used: u32
@@ -3686,7 +3690,7 @@ impl ScriptEngine {
                 return(Err(d), @load_script)
             }
         };
-        let mut vm = GbcVm::instantiate(&compiled.module) else {
+        let mut vm = NexusGbcVm::instantiate(&compiled.module) else {
             e => {
                 let d = ScriptDiagnostic::new(1usize, 1usize, e);
                 eng.console.push(slot_id, LOG_ERROR, 0.0f32, diag_text(&d));
@@ -3730,7 +3734,7 @@ impl ScriptEngine {
     pub fn load_gbc_bytes(eng: &mut Self, slot_id: u64, bytes: &Vec<u8>) -> Result<(), String> {
         let mut module = GbcModule::decode(bytes) else { e => return(Err(e), @load_gbc_bytes) };
         let _ = module.optimize();
-        let vm = GbcVm::instantiate(&module) else { e => return(Err(e), @load_gbc_bytes) };
+        let vm = NexusGbcVm::instantiate(&module) else { e => return(Err(e), @load_gbc_bytes) };
         let mut fns: Vec<FnMeta> = Vec::with_capacity(module.fns.len());
         for(0usize..module.fns.len()) {
             i => Vec::push(&mut fns, FnMeta {
@@ -3778,7 +3782,7 @@ impl ScriptEngine {
                 return(Err(d), @reload_script)
             }
         };
-        let mut vm = GbcVm::instantiate(&compiled.module) else {
+        let mut vm = NexusGbcVm::instantiate(&compiled.module) else {
             e => return(Err(ScriptDiagnostic::new(1usize, 1usize, e)), @reload_script)
         };
         if(compiled.init_fn) {

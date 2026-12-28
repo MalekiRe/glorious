@@ -1,0 +1,9 @@
+[package]
+name = "vm"
+version = "0.1.0"
+entry = "lib.glorious"
+description = "Standalone, Zero-Unsafe, Fuel-Metered ABI-3 Glorious Bytecode (GBC1) Register Virtual Machine"
+
+[[test]]
+name = "tests"
+entry = "tests.glorious"

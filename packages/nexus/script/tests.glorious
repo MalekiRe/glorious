@@ -19,7 +19,7 @@ use nexus_script::{DEFAULT_FUEL_LIMIT, MAX_PENDING_SIGNALS, ScriptVal, ScriptCon
     SCRIPT_RAINBOW_BEACON, SCRIPT_BASKETBALL_SCOREBOARD, SCRIPT_MUSICAL_SYNTH_PAD,
     SCRIPT_AUTO_ELEVATOR, SCRIPT_ORBITAL_FLEET, SCRIPT_DB_PHYSICS_BEACON, MAX_CONSOLE_LINES,
     LOG_INFO, LOG_ERROR, ScriptConsole, ConsoleLine, HOOK_COLLISION, parse_script_graph, GbcModule,
-    GbcVm, GbcStatus, JIT_ABI_VERSION, JIT_STATUS_OK, JIT_STATUS_FUEL_EXHAUSTED, JIT_STATUS_TRAP,
+    NexusGbcVm, GbcStatus, JIT_ABI_VERSION, JIT_STATUS_OK, JIT_STATUS_FUEL_EXHAUSTED, JIT_STATUS_TRAP,
     X64Buf, check_jit_eligibility, is_jit_eligible, compile_fn_x86_64,
     compile_module_export_x86_64};
 use nexus_script::gbc_jit::{RAX, RCX, RBX, RSP, RDI, R8, R11, R12, R13, R15, XMM0, XMM1, CC_L,
@@ -353,7 +353,7 @@ fn test_upgraded_starter_examples() / Console + Process {
         Ok(cs_fleet) => {
             let mut vm_db = NexusDb::new(10u32, [0u8; 32]);
             register_builtin_schemas(&mut vm_db);
-            match(GbcVm::instantiate(&cs_fleet.module)) {
+            match(NexusGbcVm::instantiate(&cs_fleet.module)) {
                 Ok(mut vm) => {
                     let init_args: Vec<u64> = Vec::new();
                     let r_vm = vm.call_export(
@@ -1126,10 +1126,10 @@ fn test_optimizer_and_vm_benchmark() / Console + Process + Clock {
 
     let mut db = NexusDb::new(1u32, [0u8; 32]);
     register_builtin_schemas(&mut db);
-    let mut vm_unopt = GbcVm::instantiate(&unopt.module) else {
+    let mut vm_unopt = NexusGbcVm::instantiate(&unopt.module) else {
         _ => { check(false, "instantiate unopt vm"); return((), @test_optimizer_and_vm_benchmark) }
     };
-    let mut vm_opt = GbcVm::instantiate(&opt_mod) else {
+    let mut vm_opt = NexusGbcVm::instantiate(&opt_mod) else {
         _ => { check(false, "instantiate opt vm"); return((), @test_optimizer_and_vm_benchmark) }
     };
 
